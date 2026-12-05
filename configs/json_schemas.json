@@ -1,0 +1,1239 @@
+{
+  "QualifyingConfig": {
+    "$defs": {
+      "GridPenalty": {
+        "description": "Grid penalty applied separately after raw qualifying classification.",
+        "properties": {
+          "driver_code": {
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "penalty_type": {
+            "default": "places",
+            "enum": [
+              "places",
+              "back_of_grid",
+              "pit_lane"
+            ],
+            "title": "Penalty Type",
+            "type": "string"
+          },
+          "places": {
+            "default": 0,
+            "description": "Grid places dropped when penalty_type='places'",
+            "minimum": 0,
+            "title": "Places",
+            "type": "integer"
+          },
+          "reason": {
+            "default": "Grid penalty",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "driver_code"
+        ],
+        "title": "GridPenalty",
+        "type": "object"
+      },
+      "TireSet": {
+        "description": "A single physical set of tires in a driver's allocation.",
+        "properties": {
+          "set_id": {
+            "title": "Set Id",
+            "type": "string"
+          },
+          "compound": {
+            "enum": [
+              "SOFT",
+              "MEDIUM",
+              "HARD",
+              "INTERMEDIATE",
+              "WET"
+            ],
+            "title": "Compound",
+            "type": "string"
+          },
+          "age_laps": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Age Laps",
+            "type": "integer"
+          },
+          "fresh": {
+            "default": true,
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "q3_reserved": {
+            "default": false,
+            "title": "Q3 Reserved",
+            "type": "boolean"
+          },
+          "returned": {
+            "default": false,
+            "title": "Returned",
+            "type": "boolean"
+          },
+          "in_use": {
+            "default": false,
+            "title": "In Use",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "set_id",
+          "compound"
+        ],
+        "title": "TireSet",
+        "type": "object"
+      },
+      "WeatherSegment": {
+        "description": "Piecewise weather schedule segment by lap (for Race) or session minute (for Qualifying).",
+        "properties": {
+          "start_step": {
+            "description": "Start lap (1-indexed for race) or session minute (0-indexed for qualifying)",
+            "minimum": 0,
+            "title": "Start Step",
+            "type": "integer"
+          },
+          "wetness": {
+            "default": "DRY",
+            "enum": [
+              "DRY",
+              "DAMP",
+              "WET"
+            ],
+            "title": "Wetness",
+            "type": "string"
+          },
+          "rain_intensity": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rain Intensity",
+            "type": "number"
+          },
+          "track_temp_c": {
+            "default": 32.0,
+            "maximum": 65.0,
+            "minimum": 5.0,
+            "title": "Track Temp C",
+            "type": "number"
+          },
+          "air_temp_c": {
+            "default": 24.0,
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Air Temp C",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start_step"
+        ],
+        "title": "WeatherSegment",
+        "type": "object"
+      }
+    },
+    "description": "Configuration for a 2026 Grand Prix Qualifying session (Q1/Q2/Q3).",
+    "properties": {
+      "session_format": {
+        "default": "grand_prix_qualifying",
+        "enum": [
+          "grand_prix_qualifying",
+          "sprint_qualifying"
+        ],
+        "title": "Session Format",
+        "type": "string"
+      },
+      "circuit": {
+        "default": "Melbourne",
+        "title": "Circuit",
+        "type": "string"
+      },
+      "player_team": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "McLaren",
+        "title": "Player Team"
+      },
+      "weather_schedule": {
+        "items": {
+          "$ref": "#/$defs/WeatherSegment"
+        },
+        "title": "Weather Schedule",
+        "type": "array"
+      },
+      "grid_penalties": {
+        "items": {
+          "$ref": "#/$defs/GridPenalty"
+        },
+        "title": "Grid Penalties",
+        "type": "array"
+      },
+      "custom_tire_inventories": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/TireSet"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Custom Tire Inventories"
+      },
+      "roster_override": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Roster Override"
+      },
+      "params_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Params Path"
+      },
+      "ai_policy": {
+        "default": "learned",
+        "enum": [
+          "learned",
+          "rules_baseline"
+        ],
+        "title": "Ai Policy",
+        "type": "string"
+      }
+    },
+    "title": "QualifyingConfig",
+    "type": "object"
+  },
+  "QualifyingPlayerActions": {
+    "$defs": {
+      "DriverQualiAction": {
+        "description": "Player action for a single driver on the current qualifying minute tick.",
+        "properties": {
+          "send_out": {
+            "default": false,
+            "title": "Send Out",
+            "type": "boolean"
+          },
+          "tire_set_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Specific set_id (e.g. 'SOFT_NEW_1') or compound name ('SOFT', 'MEDIUM', 'INTERMEDIATE', 'WET')",
+            "title": "Tire Set Id"
+          },
+          "run_plan": {
+            "default": "single_push",
+            "enum": [
+              "single_push",
+              "double_push"
+            ],
+            "title": "Run Plan",
+            "type": "string"
+          }
+        },
+        "title": "DriverQualiAction",
+        "type": "object"
+      }
+    },
+    "description": "Player actions passed to QualifyingEngine.step(player_actions).",
+    "properties": {
+      "driver_orders": {
+        "additionalProperties": {
+          "$ref": "#/$defs/DriverQualiAction"
+        },
+        "description": "Mapping from driver_code (e.g. 'NOR', 'PIA') to DriverQualiAction",
+        "title": "Driver Orders",
+        "type": "object"
+      },
+      "advance_minutes": {
+        "default": 1,
+        "description": "Number of 1-minute clock ticks to advance",
+        "maximum": 20,
+        "minimum": 1,
+        "title": "Advance Minutes",
+        "type": "integer"
+      }
+    },
+    "title": "QualifyingPlayerActions",
+    "type": "object"
+  },
+  "QualifyingToRaceHandoff": {
+    "$defs": {
+      "QualifyingClassificationRow": {
+        "properties": {
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "driver_code": {
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "driver_number": {
+            "title": "Driver Number",
+            "type": "integer"
+          },
+          "team": {
+            "title": "Team",
+            "type": "string"
+          },
+          "eliminated_in": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Q1",
+                  "Q2",
+                  "Q3"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eliminated In"
+          },
+          "q1_best_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q1 Best S"
+          },
+          "q2_best_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q2 Best S"
+          },
+          "q3_best_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q3 Best S"
+          },
+          "best_time_timestamp_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Best Time Timestamp Min"
+          },
+          "runs_q1": {
+            "default": 0,
+            "title": "Runs Q1",
+            "type": "integer"
+          },
+          "runs_q2": {
+            "default": 0,
+            "title": "Runs Q2",
+            "type": "integer"
+          },
+          "runs_q3": {
+            "default": 0,
+            "title": "Runs Q3",
+            "type": "integer"
+          },
+          "invalidated_laps": {
+            "default": 0,
+            "title": "Invalidated Laps",
+            "type": "integer"
+          },
+          "exceeded_107_pct": {
+            "default": false,
+            "title": "Exceeded 107 Pct",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "position",
+          "driver_code",
+          "driver_number",
+          "team"
+        ],
+        "title": "QualifyingClassificationRow",
+        "type": "object"
+      },
+      "StartingGridSlot": {
+        "properties": {
+          "grid_position": {
+            "title": "Grid Position",
+            "type": "integer"
+          },
+          "driver_code": {
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "driver_number": {
+            "title": "Driver Number",
+            "type": "integer"
+          },
+          "team": {
+            "title": "Team",
+            "type": "string"
+          },
+          "raw_qualifying_position": {
+            "title": "Raw Qualifying Position",
+            "type": "integer"
+          },
+          "penalty_places_applied": {
+            "default": 0,
+            "title": "Penalty Places Applied",
+            "type": "integer"
+          },
+          "pit_lane_start": {
+            "default": false,
+            "title": "Pit Lane Start",
+            "type": "boolean"
+          },
+          "penalty_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Penalty Reason"
+          }
+        },
+        "required": [
+          "grid_position",
+          "driver_code",
+          "driver_number",
+          "team",
+          "raw_qualifying_position"
+        ],
+        "title": "StartingGridSlot",
+        "type": "object"
+      },
+      "TireSet": {
+        "description": "A single physical set of tires in a driver's allocation.",
+        "properties": {
+          "set_id": {
+            "title": "Set Id",
+            "type": "string"
+          },
+          "compound": {
+            "enum": [
+              "SOFT",
+              "MEDIUM",
+              "HARD",
+              "INTERMEDIATE",
+              "WET"
+            ],
+            "title": "Compound",
+            "type": "string"
+          },
+          "age_laps": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Age Laps",
+            "type": "integer"
+          },
+          "fresh": {
+            "default": true,
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "q3_reserved": {
+            "default": false,
+            "title": "Q3 Reserved",
+            "type": "boolean"
+          },
+          "returned": {
+            "default": false,
+            "title": "Returned",
+            "type": "boolean"
+          },
+          "in_use": {
+            "default": false,
+            "title": "In Use",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "set_id",
+          "compound"
+        ],
+        "title": "TireSet",
+        "type": "object"
+      }
+    },
+    "description": "Structured output from QualifyingEngine passed directly into RaceEngine.",
+    "properties": {
+      "circuit": {
+        "title": "Circuit",
+        "type": "string"
+      },
+      "raw_qualifying_classification": {
+        "items": {
+          "$ref": "#/$defs/QualifyingClassificationRow"
+        },
+        "title": "Raw Qualifying Classification",
+        "type": "array"
+      },
+      "starting_grid": {
+        "items": {
+          "$ref": "#/$defs/StartingGridSlot"
+        },
+        "title": "Starting Grid",
+        "type": "array"
+      },
+      "remaining_tire_inventories": {
+        "additionalProperties": {
+          "items": {
+            "$ref": "#/$defs/TireSet"
+          },
+          "type": "array"
+        },
+        "title": "Remaining Tire Inventories",
+        "type": "object"
+      },
+      "qualifying_weather_peak_wetness": {
+        "default": "DRY",
+        "enum": [
+          "DRY",
+          "DAMP",
+          "WET"
+        ],
+        "title": "Qualifying Weather Peak Wetness",
+        "type": "string"
+      },
+      "pole_time_s": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Pole Time S"
+      },
+      "red_flags_count": {
+        "default": 0,
+        "title": "Red Flags Count",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "circuit",
+      "raw_qualifying_classification",
+      "starting_grid",
+      "remaining_tire_inventories"
+    ],
+    "title": "QualifyingToRaceHandoff",
+    "type": "object"
+  },
+  "RaceConfig": {
+    "$defs": {
+      "GridPenalty": {
+        "description": "Grid penalty applied separately after raw qualifying classification.",
+        "properties": {
+          "driver_code": {
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "penalty_type": {
+            "default": "places",
+            "enum": [
+              "places",
+              "back_of_grid",
+              "pit_lane"
+            ],
+            "title": "Penalty Type",
+            "type": "string"
+          },
+          "places": {
+            "default": 0,
+            "description": "Grid places dropped when penalty_type='places'",
+            "minimum": 0,
+            "title": "Places",
+            "type": "integer"
+          },
+          "reason": {
+            "default": "Grid penalty",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "driver_code"
+        ],
+        "title": "GridPenalty",
+        "type": "object"
+      },
+      "QualifyingClassificationRow": {
+        "properties": {
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "driver_code": {
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "driver_number": {
+            "title": "Driver Number",
+            "type": "integer"
+          },
+          "team": {
+            "title": "Team",
+            "type": "string"
+          },
+          "eliminated_in": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Q1",
+                  "Q2",
+                  "Q3"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eliminated In"
+          },
+          "q1_best_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q1 Best S"
+          },
+          "q2_best_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q2 Best S"
+          },
+          "q3_best_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q3 Best S"
+          },
+          "best_time_timestamp_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Best Time Timestamp Min"
+          },
+          "runs_q1": {
+            "default": 0,
+            "title": "Runs Q1",
+            "type": "integer"
+          },
+          "runs_q2": {
+            "default": 0,
+            "title": "Runs Q2",
+            "type": "integer"
+          },
+          "runs_q3": {
+            "default": 0,
+            "title": "Runs Q3",
+            "type": "integer"
+          },
+          "invalidated_laps": {
+            "default": 0,
+            "title": "Invalidated Laps",
+            "type": "integer"
+          },
+          "exceeded_107_pct": {
+            "default": false,
+            "title": "Exceeded 107 Pct",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "position",
+          "driver_code",
+          "driver_number",
+          "team"
+        ],
+        "title": "QualifyingClassificationRow",
+        "type": "object"
+      },
+      "QualifyingToRaceHandoff": {
+        "description": "Structured output from QualifyingEngine passed directly into RaceEngine.",
+        "properties": {
+          "circuit": {
+            "title": "Circuit",
+            "type": "string"
+          },
+          "raw_qualifying_classification": {
+            "items": {
+              "$ref": "#/$defs/QualifyingClassificationRow"
+            },
+            "title": "Raw Qualifying Classification",
+            "type": "array"
+          },
+          "starting_grid": {
+            "items": {
+              "$ref": "#/$defs/StartingGridSlot"
+            },
+            "title": "Starting Grid",
+            "type": "array"
+          },
+          "remaining_tire_inventories": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/TireSet"
+              },
+              "type": "array"
+            },
+            "title": "Remaining Tire Inventories",
+            "type": "object"
+          },
+          "qualifying_weather_peak_wetness": {
+            "default": "DRY",
+            "enum": [
+              "DRY",
+              "DAMP",
+              "WET"
+            ],
+            "title": "Qualifying Weather Peak Wetness",
+            "type": "string"
+          },
+          "pole_time_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pole Time S"
+          },
+          "red_flags_count": {
+            "default": 0,
+            "title": "Red Flags Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "circuit",
+          "raw_qualifying_classification",
+          "starting_grid",
+          "remaining_tire_inventories"
+        ],
+        "title": "QualifyingToRaceHandoff",
+        "type": "object"
+      },
+      "StartingGridSlot": {
+        "properties": {
+          "grid_position": {
+            "title": "Grid Position",
+            "type": "integer"
+          },
+          "driver_code": {
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "driver_number": {
+            "title": "Driver Number",
+            "type": "integer"
+          },
+          "team": {
+            "title": "Team",
+            "type": "string"
+          },
+          "raw_qualifying_position": {
+            "title": "Raw Qualifying Position",
+            "type": "integer"
+          },
+          "penalty_places_applied": {
+            "default": 0,
+            "title": "Penalty Places Applied",
+            "type": "integer"
+          },
+          "pit_lane_start": {
+            "default": false,
+            "title": "Pit Lane Start",
+            "type": "boolean"
+          },
+          "penalty_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Penalty Reason"
+          }
+        },
+        "required": [
+          "grid_position",
+          "driver_code",
+          "driver_number",
+          "team",
+          "raw_qualifying_position"
+        ],
+        "title": "StartingGridSlot",
+        "type": "object"
+      },
+      "TireSet": {
+        "description": "A single physical set of tires in a driver's allocation.",
+        "properties": {
+          "set_id": {
+            "title": "Set Id",
+            "type": "string"
+          },
+          "compound": {
+            "enum": [
+              "SOFT",
+              "MEDIUM",
+              "HARD",
+              "INTERMEDIATE",
+              "WET"
+            ],
+            "title": "Compound",
+            "type": "string"
+          },
+          "age_laps": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Age Laps",
+            "type": "integer"
+          },
+          "fresh": {
+            "default": true,
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "q3_reserved": {
+            "default": false,
+            "title": "Q3 Reserved",
+            "type": "boolean"
+          },
+          "returned": {
+            "default": false,
+            "title": "Returned",
+            "type": "boolean"
+          },
+          "in_use": {
+            "default": false,
+            "title": "In Use",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "set_id",
+          "compound"
+        ],
+        "title": "TireSet",
+        "type": "object"
+      },
+      "WeatherSegment": {
+        "description": "Piecewise weather schedule segment by lap (for Race) or session minute (for Qualifying).",
+        "properties": {
+          "start_step": {
+            "description": "Start lap (1-indexed for race) or session minute (0-indexed for qualifying)",
+            "minimum": 0,
+            "title": "Start Step",
+            "type": "integer"
+          },
+          "wetness": {
+            "default": "DRY",
+            "enum": [
+              "DRY",
+              "DAMP",
+              "WET"
+            ],
+            "title": "Wetness",
+            "type": "string"
+          },
+          "rain_intensity": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rain Intensity",
+            "type": "number"
+          },
+          "track_temp_c": {
+            "default": 32.0,
+            "maximum": 65.0,
+            "minimum": 5.0,
+            "title": "Track Temp C",
+            "type": "number"
+          },
+          "air_temp_c": {
+            "default": 24.0,
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Air Temp C",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start_step"
+        ],
+        "title": "WeatherSegment",
+        "type": "object"
+      }
+    },
+    "description": "Configuration for a 2026 Grand Prix Race simulation.",
+    "properties": {
+      "circuit": {
+        "default": "Melbourne",
+        "title": "Circuit",
+        "type": "string"
+      },
+      "total_laps": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Total Laps"
+      },
+      "player_team": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": "McLaren",
+        "title": "Player Team"
+      },
+      "ai_policy": {
+        "default": "learned",
+        "enum": [
+          "learned",
+          "rules_baseline"
+        ],
+        "title": "Ai Policy",
+        "type": "string"
+      },
+      "grid_mode": {
+        "default": "auto_qualifying",
+        "enum": [
+          "auto_qualifying",
+          "custom",
+          "handoff"
+        ],
+        "title": "Grid Mode",
+        "type": "string"
+      },
+      "custom_grid": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Ordered list of 22 driver_codes P1..P22 when grid_mode='custom'",
+        "title": "Custom Grid"
+      },
+      "starting_compounds": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "enum": [
+                "SOFT",
+                "MEDIUM",
+                "HARD",
+                "INTERMEDIATE",
+                "WET"
+              ],
+              "type": "string"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Optional starting tire compound override per driver_code",
+        "title": "Starting Compounds"
+      },
+      "custom_tire_inventories": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/TireSet"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Custom Tire Inventories"
+      },
+      "qualifying_handoff": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/QualifyingToRaceHandoff"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "qualifying_weather_schedule": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/WeatherSegment"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Qualifying Weather Schedule"
+      },
+      "grid_penalties": {
+        "items": {
+          "$ref": "#/$defs/GridPenalty"
+        },
+        "title": "Grid Penalties",
+        "type": "array"
+      },
+      "weather_schedule": {
+        "items": {
+          "$ref": "#/$defs/WeatherSegment"
+        },
+        "title": "Weather Schedule",
+        "type": "array"
+      },
+      "enable_safety_cars": {
+        "default": true,
+        "title": "Enable Safety Cars",
+        "type": "boolean"
+      },
+      "enable_retirements": {
+        "default": true,
+        "title": "Enable Retirements",
+        "type": "boolean"
+      },
+      "enable_mistakes": {
+        "default": true,
+        "title": "Enable Mistakes",
+        "type": "boolean"
+      },
+      "roster_override": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Roster Override"
+      },
+      "params_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Params Path"
+      }
+    },
+    "title": "RaceConfig",
+    "type": "object"
+  },
+  "RacePlayerActions": {
+    "$defs": {
+      "DriverRaceAction": {
+        "description": "Player strategy decision for one driver on the upcoming lap.",
+        "properties": {
+          "pit_this_lap": {
+            "default": false,
+            "title": "Pit This Lap",
+            "type": "boolean"
+          },
+          "next_compound": {
+            "anyOf": [
+              {
+                "enum": [
+                  "SOFT",
+                  "MEDIUM",
+                  "HARD",
+                  "INTERMEDIATE",
+                  "WET"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Compound to fit if pit_this_lap=True (or specific set_id via next_tire_set_id)",
+            "title": "Next Compound"
+          },
+          "next_tire_set_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Tire Set Id"
+          },
+          "pace_mode": {
+            "default": "BALANCED",
+            "enum": [
+              "CONSERVE",
+              "BALANCED",
+              "PUSH"
+            ],
+            "title": "Pace Mode",
+            "type": "string"
+          }
+        },
+        "title": "DriverRaceAction",
+        "type": "object"
+      }
+    },
+    "description": "Player strategy overrides passed to RaceEngine.step(player_actions).",
+    "properties": {
+      "driver_orders": {
+        "additionalProperties": {
+          "$ref": "#/$defs/DriverRaceAction"
+        },
+        "description": "Mapping from driver_code to DriverRaceAction for player-controlled drivers",
+        "title": "Driver Orders",
+        "type": "object"
+      }
+    },
+    "title": "RacePlayerActions",
+    "type": "object"
+  }
+}

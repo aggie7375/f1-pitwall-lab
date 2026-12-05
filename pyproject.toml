@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "f1sim2026"
+version = "1.0.0"
+description = "F1 Pitwall Lab — A data-driven race strategy engine for the 2026 Formula 1 grid"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Agathiya Ramalingam" },
+]
+maintainers = [
+    { name = "Agathiya Ramalingam" },
+]
+requires-python = ">=3.11"
+keywords = ["formula-1", "motorsport", "race-strategy", "simulation", "2026", "monte-carlo"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Games/Entertainment :: Simulation",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "numpy>=1.26.0",
+    "scipy>=1.11.0",
+    "pydantic>=2.5.0",
+    "pyyaml>=6.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/aggie7375/f1-pitwall-lab"
+Repository = "https://github.com/aggie7375/f1-pitwall-lab"
+Documentation = "https://github.com/aggie7375/f1-pitwall-lab/blob/main/docs/api.md"
+Issues = "https://github.com/aggie7375/f1-pitwall-lab/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+retrain = [
+    "pandas>=2.1.0",
+    "pyarrow>=14.0.0",
+    "scikit-learn>=1.4.0",
+    "fastf1>=3.4.0",
+    "requests>=2.31.0",
+    "matplotlib>=3.8.0",
+    "tqdm>=4.66.0",
+]
+
+[project.scripts]
+f1sim2026-demo = "f1sim2026.cli:main"
+pitwall-demo = "f1sim2026.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+f1sim2026 = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

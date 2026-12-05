@@ -1,0 +1,180 @@
+{
+  "season": 2026,
+  "data_cutoff_utc": "2026-12-05T00:00:00+00:00",
+  "teams_count": 11,
+  "seats_count": 22,
+  "primary_grid": [
+    {
+      "team": "Mercedes",
+      "driver_code": "ANT",
+      "driver_number": 12,
+      "full_name": "Andrea Kimi Antonelli"
+    },
+    {
+      "team": "Mercedes",
+      "driver_code": "RUS",
+      "driver_number": 63,
+      "full_name": "George Russell"
+    },
+    {
+      "team": "Ferrari",
+      "driver_code": "LEC",
+      "driver_number": 16,
+      "full_name": "Charles Leclerc"
+    },
+    {
+      "team": "Ferrari",
+      "driver_code": "HAM",
+      "driver_number": 44,
+      "full_name": "Lewis Hamilton"
+    },
+    {
+      "team": "McLaren",
+      "driver_code": "NOR",
+      "driver_number": 1,
+      "full_name": "Lando Norris"
+    },
+    {
+      "team": "McLaren",
+      "driver_code": "PIA",
+      "driver_number": 81,
+      "full_name": "Oscar Piastri"
+    },
+    {
+      "team": "Red Bull Racing",
+      "driver_code": "VER",
+      "driver_number": 3,
+      "full_name": "Max Verstappen"
+    },
+    {
+      "team": "Red Bull Racing",
+      "driver_code": "HAD",
+      "driver_number": 6,
+      "full_name": "Isack Hadjar"
+    },
+    {
+      "team": "Williams",
+      "driver_code": "SAI",
+      "driver_number": 55,
+      "full_name": "Carlos Sainz"
+    },
+    {
+      "team": "Williams",
+      "driver_code": "ALB",
+      "driver_number": 23,
+      "full_name": "Alexander Albon"
+    },
+    {
+      "team": "Racing Bulls",
+      "driver_code": "LAW",
+      "driver_number": 30,
+      "full_name": "Liam Lawson"
+    },
+    {
+      "team": "Racing Bulls",
+      "driver_code": "LIN",
+      "driver_number": 41,
+      "full_name": "Arvid Lindblad"
+    },
+    {
+      "team": "Haas F1 Team",
+      "driver_code": "BEA",
+      "driver_number": 87,
+      "full_name": "Oliver Bearman"
+    },
+    {
+      "team": "Haas F1 Team",
+      "driver_code": "OCO",
+      "driver_number": 31,
+      "full_name": "Esteban Ocon"
+    },
+    {
+      "team": "Audi",
+      "driver_code": "HUL",
+      "driver_number": 27,
+      "full_name": "Nico H\u00fclkenberg"
+    },
+    {
+      "team": "Audi",
+      "driver_code": "BOR",
+      "driver_number": 5,
+      "full_name": "Gabriel Bortoleto"
+    },
+    {
+      "team": "Alpine",
+      "driver_code": "GAS",
+      "driver_number": 10,
+      "full_name": "Pierre Gasly"
+    },
+    {
+      "team": "Alpine",
+      "driver_code": "COL",
+      "driver_number": 43,
+      "full_name": "Franco Colapinto"
+    },
+    {
+      "team": "Aston Martin",
+      "driver_code": "ALO",
+      "driver_number": 14,
+      "full_name": "Fernando Alonso"
+    },
+    {
+      "team": "Aston Martin",
+      "driver_code": "STR",
+      "driver_number": 18,
+      "full_name": "Lance Stroll"
+    },
+    {
+      "team": "Cadillac",
+      "driver_code": "PER",
+      "driver_number": 11,
+      "full_name": "Sergio P\u00e9rez"
+    },
+    {
+      "team": "Cadillac",
+      "driver_code": "BOT",
+      "driver_number": 77,
+      "full_name": "Valtteri Bottas"
+    }
+  ],
+  "observed_2026_midseason_standins": [
+    {
+      "driver_code": "LAW",
+      "team": "Red Bull Racing",
+      "rounds": [
+        12,
+        13,
+        14
+      ],
+      "stood_in_for": "HAD"
+    },
+    {
+      "driver_code": "TSU",
+      "team": "Racing Bulls",
+      "rounds": [
+        12,
+        13,
+        14
+      ],
+      "stood_in_for": "LAW"
+    },
+    {
+      "driver_code": "HIR",
+      "team": "Haas F1 Team",
+      "rounds": [
+        19
+      ],
+      "stood_in_for": "OCO"
+    },
+    {
+      "driver_code": "CAM",
+      "team": "Haas F1 Team",
+      "rounds": [
+        20,
+        21,
+        22
+      ],
+      "stood_in_for": "OCO"
+    }
+  ]
+}

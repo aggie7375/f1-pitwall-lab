@@ -1,0 +1,37 @@
+{
+  "grid_size": 22,
+  "teams_count": 11,
+  "segments": {
+    "Q1": {
+      "duration_min": 18,
+      "cars_entering": 22,
+      "eliminated": 6
+    },
+    "Q2": {
+      "duration_min": 15,
+      "cars_entering": 16,
+      "eliminated": 6
+    },
+    "Q3": {
+      "duration_min": 13,
+      "cars_entering": 10,
+      "eliminated": 0
+    }
+  },
+  "rule_107_pct": 1.07,
+  "points_table": [
+    25,
+    18,
+    15,
+    12,
+    10,
+    8,
+    6,
+    4,
+    2,
+    1
+  ],
+  "fastest_lap_point": 0,
+  "dry_race_min_distinct_compounds": 2,
+  "sprint_qualifying_supported": false
+}
