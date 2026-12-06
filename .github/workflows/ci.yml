@@ -1,0 +1,37 @@
+name: Offline Engine CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install locked offline runtime dependencies and package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock pytest
+          pip install --no-deps .
+
+      - name: Run automated invariant test suite
+        run: pytest -v
+
+      - name: Run offline Qualifying-to-Race smoke demos (dry & changing weather)
+        run: |
+          f1sim2026-demo --circuit Melbourne --seed 2026
+          f1sim2026-demo --circuit Silverstone --seed 42 --wet-late --json > /tmp/smoke_out.json
+          python -c "import json; d = json.load(open('/tmp/smoke_out.json')); assert len(d['qualifying']['q3_drivers']) == 10; assert len(d['race_baseline_top10']) == 10; print('CI smoke verified:', d['circuit'], 'Pole:', d['qualifying']['pole_raw'])"
