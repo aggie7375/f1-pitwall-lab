@@ -10,9 +10,9 @@
 **F1 Pitwall Lab** (`f1sim2026`) is a standalone, offline Python engine for simulating 2026 Formula 1 Grand Prix weekends across all **11 teams and 22 seats** (data cutoff: `2026-12-05T00:00:00Z`, Rounds 1–22). It packages the simulation engine, fitted parameters, 2026 sporting rules, and programmatic API—not a UI or finished game—so you can build strategy games, pit-wall tools, or Monte Carlo studies on top of it.
 
 ### What you can do with it
-- **Simulate Grand Prix qualifying (Q1 / Q2 / Q3):** Run playable 1-minute-tick qualifying under 2026 22-car knockout rules (6 eliminated in Q1, 6 in Q2, 10-car Q3 shootout), choose when to send each driver out and on which tire set, apply chronological tie-breaks and separate grid penalties, and pass the resulting starting grid and exact remaining tire sets (fresh, scrubbed ages, and returned Q3 Softs) straight into the race.
-- **Run a full Grand Prix offline:** Step lap-by-lap from lights out to chequered flag across dry, wet, or changing weather with Safety Cars, VSCs, tire degradation, dirty air, 2026 overtaking, mistakes, retirements, and two-compound dry tire legality—no API keys or refitting needed.
-- **Override a pit call and watch rivals react:** Issue lap-by-lap pit, compound, or pace-mode orders (`CONSERVE` / `BALANCED` / `PUSH`) for your team, or snapshot and branch from identical RNG states (`save_state()` / `load_state()`). Rival teams run reactive AI (`learned` or `rules_baseline`) and dynamically respond to your gaps, track position, and undercut attempts rather than replaying historical stops.
+- **Simulate Grand Prix & Sprint Qualifying (`Q1/Q2/Q3` and `SQ1/SQ2/SQ3`):** Run playable 1-minute-tick Grand Prix Qualifying (18/15/13 min, 6/6/10 cut) or 2026 Sprint Qualifying (12/10/8 min, mandatory fresh `MEDIUM`/`MEDIUM`/`SOFT` dry tires), continuous multi-lap wet stints (`continuous_wet`), chronological tie-breaks, separate grid penalties, and tire-set handoff straight into the race.
+- **Run a full Grand Prix or 100 km Sprint offline:** Step lap-by-lap across dry, wet, or changing weather with Pirelli `C1–C5` circuit-specific tire allocations, Safety Cars, VSCs, **Race Red-Flag standing restarts with free tire changes**, steward track-limits warnings & 5s/10s pit-served/post-race penalties, blue-flag lapped-car traffic, mistakes, retirements, and native 2026 reserve drivers (`CAM`, `HIR`, `TSU`)—no API keys or refitting needed.
+- **Coordinate two cars & watch rivals react:** Issue lap-by-lap pit, compound, pace-mode (`CONSERVE` / `BALANCED` / `PUSH`), or **team-order swap (`swap_teammates` / `let_teammate_pass`)** calls, manage **pit-box double-stacking** queuing delays on same-lap teammate stops, or snapshot and branch from identical RNG states (`save_state()` / `load_state()`). Rival teams run reactive AI (`learned` or `rules_baseline`) and dynamically respond to your gaps, track position, and undercut attempts.
 
 ---
 
@@ -32,6 +32,7 @@ Run an offline end-to-end Qualifying → Race demo (with a paired same-seed earl
 ```bash
 f1sim2026-demo --circuit Melbourne --seed 2026
 f1sim2026-demo --circuit Silverstone --seed 42 --wet-late
+f1sim2026-demo --circuit Shanghai --seed 2026 --sprint
 ```
 
 *(Alias `pitwall-demo` runs the same CLI; `f1sim2026-demo` is preserved for full compatibility.)*
@@ -106,8 +107,9 @@ Models were developed on a strict temporal weekend split—**Train Rounds 1–14
 | | Circuit + compound baseline | 1.1794s rel. MAE / 1.4866s rel. RMSE | 2.1385s abs. RMSE |
 | **2026 overtaking** (`n=1,990` close battles) | 2026 logistic model (no legacy DRS) | **0.8266 ROC-AUC** / **0.0796 Brier** | 0.0264 ECE (base-rate Brier: 0.1030) |
 | **Dry pit timing** (`n=4,126` dry laps) | Learned causal logistic policy | **0.6826 ROC-AUC** / **0.0347 Brier** | 0.0091 ECE (base-rate Brier: 0.0369) |
-| **Full-race Monte Carlo** (40 seeds × 4 GPs) | `f1sim2026` (`learned` AI) | **0.7974** Spearman ρ / 3.243 pos MAE | 8.25/10 top-10; **100%** tire legality |
-| | `f1sim2026` (`rules_baseline` AI) | 0.7891 Spearman ρ / 3.221 pos MAE | 8.25/10 top-10; **100%** tire legality |
+| **Full-race Monte Carlo** (40 seeds × 4 GPs) | `f1sim2026` v1.1 (`learned` AI, `hl=4`, `C1–C5`) | **0.8012** Spearman ρ / **3.205** pos MAE | 8.25/10 top-10; **100%** tire legality |
+| | `f1sim2026` v1.0 (`learned` AI) | 0.7974 Spearman ρ / 3.243 pos MAE | 8.25/10 top-10; **100%** tire legality |
+| | `f1sim2026` v1.0 (`rules_baseline` AI) | 0.7891 Spearman ρ / 3.221 pos MAE | 8.25/10 top-10; **100%** tire legality |
 | | Naive `baseline_grid_order` | 0.5790 Spearman ρ / 4.228 pos MAE | 7.50/10 top-10 |
 | | Naive `baseline_pace_rank` | **0.8225** Spearman ρ / **3.045** pos MAE | Ignores grid order & traffic |
 | **Qualifying Monte Carlo** (40 seeds × 4 Qs) | `QualifyingEngine` (Q1/Q2/Q3) | **0.711s** pole-gap MAE / 2.747 grid MAE | 0.8050 Spearman; Q1–Q3 runs calibrated |
@@ -137,9 +139,8 @@ Models were developed on a strict temporal weekend split—**Train Rounds 1–14
 | Late-stint tire cliffs, `CONSERVE`/`BALANCED`/`PUSH` trade-offs, SC/VSC pit discounts & bunching, extreme wet-dry mismatch penalties | **Heuristic / calibrated** | Physically grounded lap-resolution approximations |
 
 ### Unsupported Features
-- **Sprint Qualifying and Sprint Races:** Kept separate and explicitly unsupported (`session_format="sprint_qualifying"` raises `UnsupportedSessionFormatError`).
-- **Race red-flag standing restarts:** Qualifying models red-flag aborts and clock freezes; Races model SC and VSC periods only.
-- **Sub-lap telemetry & steward penalties:** Corner-by-corner trajectories, straight-by-straight ERS deployment, blue-flag traffic delays, unsafe pit releases, mid-race 5s/10s time penalties, and ad hoc FIA maximum-stint mandates are not modeled.
+- **Sub-lap telemetry & chassis physics:** Corner-by-corner trajectories, straight-by-straight ERS battery deployment, brake/engine thermal modeling, and unsafe pit-release stewards inquiries are not modeled.
+- **Ad hoc FIA circuit mandates:** Event-specific mandatory maximum stint lengths (such as special 25-lap caps) are not hardcoded by default unless configured via custom AI/player rules.
 
 ---
 
@@ -147,7 +148,7 @@ Models were developed on a strict temporal weekend split—**Train Rounds 1–14
 
 - `src/f1sim2026/` — Engine package (`QualifyingEngine`, `RaceEngine`, `models.py`, `ai_strategy.py`, `rules.py`, `schemas.py`, `cli.py`, bundled `data/fitted_params_2026.json`)
 - `configs/` — Official 2026 11-team/22-seat roster, 2026 circuit parameters, FIA rules, sample dry/wet configs, and exported JSON schemas
-- `tests/` — 19 automated invariant tests (tire legality, Q→Race tire handoff, timing/order consistency, seeded reproducibility, state branching, player overrides, 2026 qualifying rules)
+- `tests/` — 25 automated invariant tests (tire legality, Q→Race tire handoff, timing/order consistency, seeded reproducibility, state branching, player overrides, 2026 GP & Sprint qualifying, continuous wet stints, race red-flag restarts, steward penalties, blue flags, double-stacking, team-order swaps, `C1–C5` allocations, native reserve drivers)
 - `scripts/` — Reproducible OpenF1/FastF1 fetching, causal table building, training/ablation, validation, and hero-graphic scripts
 - `docs/` — [API & Integration Guide](docs/api.md), [Validation Report](docs/validation_report.md), and figures
 - `.github/workflows/ci.yml` — Offline CI running locked install, `pytest`, and dry/wet Qualifying-to-Race smoke demos

@@ -58,8 +58,10 @@ def test_player_single_compound_dry_race_flagged_illegal():
             total_laps=25,
             player_team="McLaren",
             grid_mode="custom",
+            starting_compounds={"NOR": "MEDIUM", "PIA": "MEDIUM"},
             enable_retirements=False,
             enable_safety_cars=False,
+            enable_red_flags=False,
         ),
         seed=7,
     )

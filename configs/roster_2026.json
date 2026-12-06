@@ -1,9 +1,5 @@
 {
-  "season": 2026,
-  "data_cutoff_utc": "2026-12-05T00:00:00+00:00",
-  "teams_count": 11,
-  "seats_count": 22,
-  "primary_grid": [
+  "primary_seats": [
     {
       "team": "Mercedes",
       "driver_code": "ANT",
@@ -137,44 +133,24 @@
       "full_name": "Valtteri Bottas"
     }
   ],
-  "observed_2026_midseason_standins": [
+  "reserve_drivers": [
     {
-      "driver_code": "LAW",
-      "team": "Red Bull Racing",
-      "rounds": [
-        12,
-        13,
-        14
-      ],
-      "stood_in_for": "HAD"
-    },
-    {
-      "driver_code": "TSU",
-      "team": "Racing Bulls",
-      "rounds": [
-        12,
-        13,
-        14
-      ],
-      "stood_in_for": "LAW"
-    },
-    {
-      "driver_code": "HIR",
       "team": "Haas F1 Team",
-      "rounds": [
-        19
-      ],
-      "stood_in_for": "OCO"
-    },
-    {
       "driver_code": "CAM",
+      "driver_number": 51,
+      "full_name": "Rafael C\u00e2mara"
+    },
+    {
       "team": "Haas F1 Team",
-      "rounds": [
-        20,
-        21,
-        22
-      ],
-      "stood_in_for": "OCO"
+      "driver_code": "HIR",
+      "driver_number": 50,
+      "full_name": "Ry\u014d Hirakawa"
+    },
+    {
+      "team": "Racing Bulls",
+      "driver_code": "TSU",
+      "driver_number": 22,
+      "full_name": "Yuki Tsunoda"
     }
   ]
 }

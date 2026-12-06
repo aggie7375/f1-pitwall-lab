@@ -137,7 +137,7 @@
         "type": "object"
       }
     },
-    "description": "Configuration for a 2026 Grand Prix Qualifying session (Q1/Q2/Q3).",
+    "description": "Configuration for a 2026 Grand Prix Qualifying (Q1/Q2/Q3) or Sprint Qualifying (SQ1/SQ2/SQ3) session.",
     "properties": {
       "session_format": {
         "default": "grand_prix_qualifying",
@@ -178,6 +178,14 @@
         },
         "title": "Grid Penalties",
         "type": "array"
+      },
+      "driver_substitutions": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Optional primary->reserve seat swaps, e.g. {'OCO': 'CAM'} or {'LAW': 'TSU'}",
+        "title": "Driver Substitutions",
+        "type": "object"
       },
       "custom_tire_inventories": {
         "anyOf": [
@@ -258,14 +266,15 @@
               }
             ],
             "default": null,
-            "description": "Specific set_id (e.g. 'SOFT_NEW_1') or compound name ('SOFT', 'MEDIUM', 'INTERMEDIATE', 'WET')",
+            "description": "Specific set_id or compound name ('SOFT', 'MEDIUM', 'INTERMEDIATE', 'WET')",
             "title": "Tire Set Id"
           },
           "run_plan": {
             "default": "single_push",
             "enum": [
               "single_push",
-              "double_push"
+              "double_push",
+              "continuous_wet"
             ],
             "title": "Run Plan",
             "type": "string"
@@ -323,7 +332,10 @@
                 "enum": [
                   "Q1",
                   "Q2",
-                  "Q3"
+                  "Q3",
+                  "SQ1",
+                  "SQ2",
+                  "SQ3"
                 ],
                 "type": "string"
               },
@@ -531,6 +543,15 @@
         "title": "Circuit",
         "type": "string"
       },
+      "session_format": {
+        "default": "grand_prix_qualifying",
+        "enum": [
+          "grand_prix_qualifying",
+          "sprint_qualifying"
+        ],
+        "title": "Session Format",
+        "type": "string"
+      },
       "raw_qualifying_classification": {
         "items": {
           "$ref": "#/$defs/QualifyingClassificationRow"
@@ -654,7 +675,10 @@
                 "enum": [
                   "Q1",
                   "Q2",
-                  "Q3"
+                  "Q3",
+                  "SQ1",
+                  "SQ2",
+                  "SQ3"
                 ],
                 "type": "string"
               },
@@ -753,6 +777,15 @@
         "properties": {
           "circuit": {
             "title": "Circuit",
+            "type": "string"
+          },
+          "session_format": {
+            "default": "grand_prix_qualifying",
+            "enum": [
+              "grand_prix_qualifying",
+              "sprint_qualifying"
+            ],
+            "title": "Session Format",
             "type": "string"
           },
           "raw_qualifying_classification": {
@@ -971,8 +1004,17 @@
         "type": "object"
       }
     },
-    "description": "Configuration for a 2026 Grand Prix Race simulation.",
+    "description": "Configuration for a 2026 Grand Prix Race or 100 km Sprint Race simulation.",
     "properties": {
+      "session_format": {
+        "default": "grand_prix",
+        "enum": [
+          "grand_prix",
+          "sprint_race"
+        ],
+        "title": "Session Format",
+        "type": "string"
+      },
       "circuit": {
         "default": "Melbourne",
         "title": "Circuit",
@@ -1034,8 +1076,16 @@
           }
         ],
         "default": null,
-        "description": "Ordered list of 22 driver_codes P1..P22 when grid_mode='custom'",
+        "description": "Ordered list of 22 driver_codes P1..P22 (supports native reserve drivers CAM, HIR, TSU) when grid_mode='custom'",
         "title": "Custom Grid"
+      },
+      "driver_substitutions": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Optional primary->reserve seat swaps, e.g. {'OCO': 'CAM'}",
+        "title": "Driver Substitutions",
+        "type": "object"
       },
       "starting_compounds": {
         "anyOf": [
@@ -1056,7 +1106,6 @@
             "type": "null"
           }
         ],
-        "default": null,
         "description": "Optional starting tire compound override per driver_code",
         "title": "Starting Compounds"
       },
@@ -1123,6 +1172,19 @@
         "title": "Enable Safety Cars",
         "type": "boolean"
       },
+      "enable_red_flags": {
+        "default": true,
+        "title": "Enable Red Flags",
+        "type": "boolean"
+      },
+      "red_flag_laps": {
+        "description": "Optional deterministic lap numbers on which to trigger a Race Red Flag + standing restart",
+        "items": {
+          "type": "integer"
+        },
+        "title": "Red Flag Laps",
+        "type": "array"
+      },
       "enable_retirements": {
         "default": true,
         "title": "Enable Retirements",
@@ -1131,6 +1193,21 @@
       "enable_mistakes": {
         "default": true,
         "title": "Enable Mistakes",
+        "type": "boolean"
+      },
+      "enable_steward_penalties": {
+        "default": true,
+        "title": "Enable Steward Penalties",
+        "type": "boolean"
+      },
+      "enable_blue_flags": {
+        "default": true,
+        "title": "Enable Blue Flags",
+        "type": "boolean"
+      },
+      "enable_double_stack": {
+        "default": true,
+        "title": "Enable Double Stack",
         "type": "boolean"
       },
       "roster_override": {
@@ -1192,7 +1269,7 @@
               }
             ],
             "default": null,
-            "description": "Compound to fit if pit_this_lap=True (or specific set_id via next_tire_set_id)",
+            "description": "Compound to fit if pit_this_lap=True",
             "title": "Next Compound"
           },
           "next_tire_set_id": {
@@ -1207,6 +1284,26 @@
             "default": null,
             "title": "Next Tire Set Id"
           },
+          "red_flag_compound": {
+            "anyOf": [
+              {
+                "enum": [
+                  "SOFT",
+                  "MEDIUM",
+                  "HARD",
+                  "INTERMEDIATE",
+                  "WET"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional free tire swap compound during a RED_FLAG pause",
+            "title": "Red Flag Compound"
+          },
           "pace_mode": {
             "default": "BALANCED",
             "enum": [
@@ -1216,6 +1313,18 @@
             ],
             "title": "Pace Mode",
             "type": "string"
+          },
+          "let_teammate_pass": {
+            "default": false,
+            "description": "Team order: yield cleanly to teammate when within 1.8s",
+            "title": "Let Teammate Pass",
+            "type": "boolean"
+          },
+          "hold_position": {
+            "default": false,
+            "description": "Team order: do not attempt overtakes on teammate",
+            "title": "Hold Position",
+            "type": "boolean"
           }
         },
         "title": "DriverRaceAction",
@@ -1231,6 +1340,12 @@
         "description": "Mapping from driver_code to DriverRaceAction for player-controlled drivers",
         "title": "Driver Orders",
         "type": "object"
+      },
+      "swap_teammates": {
+        "default": false,
+        "description": "Team order shortcut: instruct the lead player car to yield cleanly to their teammate when within 1.8s",
+        "title": "Swap Teammates",
+        "type": "boolean"
       }
     },
     "title": "RacePlayerActions",

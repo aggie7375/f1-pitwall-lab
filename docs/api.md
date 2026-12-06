@@ -42,9 +42,10 @@ Qualifying-specific handoff helpers:
 
 - `send_out`: release driver from garage onto track on this clock tick.
 - `tire_set_id`: exact `set_id` from `state["player_drivers"][i]["available_tire_sets"]` (e.g. `"NOR_SOFT_1"`, `"NOR_SOFT_Q3"` in Q3) or compound shortcut (`"SOFT"`, `"MEDIUM"`, `"HARD"`, `"INTERMEDIATE"`, `"WET"`).
-- `run_plan`: `"single_push"` (3 min: out + push + in) or `"double_push"` (5 min: out + push + cool + push + in).
+- `run_plan`: `"single_push"` (3 min: out + push + in), `"double_push"` (5 min: out + push + cool + push + in), or `"continuous_wet"` (4–6 min multi-lap wet stint; automatically selected by AI on `DAMP`/`WET` tracks).
 - `advance_minutes`: integer `1..20` (default `1`).
-- **Unsupported format:** Passing `session_format="sprint_qualifying"` in `QualifyingConfig` raises `UnsupportedSessionFormatError`.
+- **Sprint Qualifying (`session_format="sprint_qualifying"`):** Runs 2026 `SQ1` (12 min, mandatory fresh `MEDIUM`), `SQ2` (10 min, mandatory fresh `MEDIUM`), and `SQ3` (8 min, mandatory `SOFT`; waived if wet), handing off directly to `RaceEngine(session_format="sprint_race")`.
+- **Native reserve drivers:** Pass `driver_substitutions={"OCO": "CAM"}` (or `"HIR"`, `"TSU"`) in `QualifyingConfig` or `RaceConfig`, or place reserve codes directly in `custom_grid`.
 
 ### Qualifying-to-Race Tire Inventory Handoff
 Every set used in Q1, Q2, or Q3 accumulates `age_laps` (`fresh=False`) and is carried intact into `RaceEngine` when using `grid_mode="handoff"` or `grid_mode="auto_qualifying"`. Under 2026 FIA rules, Q3 participants return their dedicated `*_SOFT_Q3` set (`returned=True`, blocked from race use), while Q1/Q2 eliminated drivers keep it unlocked and fresh for the race.
@@ -60,20 +61,26 @@ Every set used in Q1, Q2, or Q3 accumulates `age_laps` (`fresh=False`) and is ca
       "pit_this_lap": true,
       "next_compound": "HARD",
       "next_tire_set_id": null,
-      "pace_mode": "PUSH"
+      "red_flag_compound": "MEDIUM",
+      "pace_mode": "PUSH",
+      "let_teammate_pass": false,
+      "hold_position": false
     },
     "PIA": {
       "pit_this_lap": false,
       "pace_mode": "CONSERVE"
     }
-  }
+  },
+  "swap_teammates": false
 }
 ```
 
-- `pit_this_lap`: if `true`, the car pits at the end of the upcoming lap.
-- `next_compound`: `"SOFT" | "MEDIUM" | "HARD" | "INTERMEDIATE" | "WET"`.
-- `next_tire_set_id`: optional exact `set_id` from `state["player_drivers"][i]["available_tire_sets"]`.
+- `pit_this_lap`: if `true`, the car pits at the end of the upcoming lap (same-lap teammate stops within `< 5.5s` incur pit-box double-stack queuing delay).
+- `next_compound` / `next_tire_set_id`: tire fitted on pit stop.
+- `red_flag_compound`: optional free tire change during a `RED_FLAG` pause before the standing restart (zero pit loss, counts toward the 2-compound dry rule).
+- `swap_teammates` / `let_teammate_pass` / `hold_position`: cooperative two-car team-order controls when teammates are within `1.8s`.
 - `pace_mode`: `"CONSERVE"` (+0.28s/lap, 0.80x wear, 0.70x mistake hazard), `"BALANCED"`, or `"PUSH"` (-0.22s/lap, 1.24x wear, 1.45x mistake hazard).
+- `RaceConfig` also supports `session_format="sprint_race"` (~100 km Sprint distance, 8..1 points, no mandatory dry stop), `red_flag_laps=[...]`, `enable_red_flags`, `enable_steward_penalties` (3 track-limits warnings → black-and-white flag; 4th → 5s penalty; battle 5s/10s penalties served in pits or post-race), `enable_blue_flags`, and `enable_double_stack`.
 - Passing `{}` delegates player drivers to the configured AI policy (`"learned"` or `"rules_baseline"`).
 
 ---

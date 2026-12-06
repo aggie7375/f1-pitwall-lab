@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Fit, ablate, and export all 2026 Race & Qualifying simulation parameters.
+"""Fit, ablate, and export all 2026 Race & Qualifying simulation parameters (v1.1).
 
 Supports:
   - Strict temporal weekend splits (e.g. R1-14 train / R15-18 dev val / R19-22 untouched test)
-  - Optional 2025 era-distinguished driver-relative prior (explicitly never carrying 2025 DRS or team pace)
-  - Analytical uncertainty (standard errors) for car & driver pace separation
-  - Component provenance tagging ('fitted', 'rules_based', 'heuristic')
+  - Optional 2025 era-distinguished driver-relative prior (never carrying 2025 DRS or team pace)
+  - Exponential recency weighting across 2026 rounds for car development tracking
+  - Circuit-specific Pirelli C1-C5 tire compound allocation mapping and compound-level wear/pace
+  - Native 2026 mid-season reserve/substitute drivers (CAM, HIR, TSU)
+  - 2026 race-control red-flag, track-limits, and steward 5s/10s penalty rates
+  - Analytical uncertainty (standard errors) and component provenance tagging
 """
 from __future__ import annotations
 
@@ -17,17 +20,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 
 DATA_DIR = Path("research/data")
 DRY_COMPOUNDS = ("SOFT", "MEDIUM", "HARD")
+PIRELLI_C_COMPOUNDS = ("C1", "C2", "C3", "C4", "C5")
 
 # Official 2026 11 teams & 22 primary seats (verified from completed 2026 OpenF1 + FastF1 data)
-# Note: Rafael Camara (Haas) stood in for Esteban Ocon from Round 20 (Sao Paulo) onward;
-# both Ocon (primary seat) and Camara (stand-in) have fitted driver parameters, while the default
-# 22-seat grid uses the official primary 22 seats (and records the stand-in in metadata).
 PRIMARY_2026_SEATS_ORDER = [
     ("Mercedes", "ANT", 12, "Andrea Kimi Antonelli"),
     ("Mercedes", "RUS", 63, "George Russell"),
@@ -53,26 +52,83 @@ PRIMARY_2026_SEATS_ORDER = [
     ("Cadillac", "BOT", 77, "Valtteri Bottas"),
 ]
 
+# Native 2026 mid-season reserve/substitute drivers who actually started 2026 GPs
+RESERVE_2026_DRIVERS = [
+    ("Haas F1 Team", "CAM", 51, "Rafael Câmara"),
+    ("Haas F1 Team", "HIR", 50, "Ryō Hirakawa"),
+    ("Racing Bulls", "TSU", 22, "Yuki Tsunoda"),
+]
 
-def ridge_with_se(X: np.ndarray, y: np.ndarray, penalties: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-    """Closed-form Ridge regression with analytical posterior standard errors."""
-    XtX = X.T @ X + np.diag(penalties)
-    Xty = X.T @ y
+# Published circuit Pirelli C1-C5 tire allocations (HARD, MEDIUM, SOFT) and ~100 km FIA Sprint lap counts
+CIRCUIT_PIRELLI_AND_SPRINT: dict[str, dict[str, Any]] = {
+    "Melbourne": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 19},
+    "Shanghai": {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": 19},
+    "Suzuka": {"HARD": "C1", "MEDIUM": "C2", "SOFT": "C3", "sprint_laps": 18},
+    "Miami": {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": 19},
+    "Montreal": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 23},
+    "Monte Carlo": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 30},
+    "Catalunya": {"HARD": "C1", "MEDIUM": "C2", "SOFT": "C3", "sprint_laps": 22},
+    "Spielberg": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 24},
+    "Silverstone": {"HARD": "C1", "MEDIUM": "C2", "SOFT": "C3", "sprint_laps": 17},
+    "Spa-Francorchamps": {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": 15},
+    "Hungaroring": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 23},
+    "Zandvoort": {"HARD": "C1", "MEDIUM": "C2", "SOFT": "C3", "sprint_laps": 24},
+    "Monza": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 18},
+    "Madring": {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": 19},
+    "Baku": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 17},
+    "Kuala Lumpur": {"HARD": "C1", "MEDIUM": "C2", "SOFT": "C3", "sprint_laps": 18},
+    "Singapore": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 21},
+    "Austin": {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": 19},
+    "Mexico City": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 24},
+    "Interlagos": {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": 24},
+    "Las Vegas": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 17},
+    "Lusail": {"HARD": "C1", "MEDIUM": "C2", "SOFT": "C3", "sprint_laps": 19},
+    "Yas Marina Circuit": {"HARD": "C3", "MEDIUM": "C4", "SOFT": "C5", "sprint_laps": 19},
+}
+
+
+def get_pirelli_c_compound(circuit: str, nominal_compound: str) -> str:
+    alloc = CIRCUIT_PIRELLI_AND_SPRINT.get(circuit, {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4"})
+    return str(alloc.get(nominal_compound, "C3"))
+
+
+def ridge_with_se(
+    X: np.ndarray,
+    y: np.ndarray,
+    penalties: np.ndarray,
+    sample_weight: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Closed-form (optionally weighted) Ridge regression with analytical posterior standard errors."""
+    if sample_weight is None:
+        w = np.ones(len(y), dtype=float)
+    else:
+        w = np.asarray(sample_weight, dtype=float)
+        # Normalize weights to mean 1.0 so penalty scale stays comparable across decay half-lives
+        w = w * (len(w) / max(float(np.sum(w)), 1e-12))
+
+    Xw = X * w[:, None]
+    XtX = Xw.T @ X + np.diag(penalties)
+    Xty = Xw.T @ y
     beta = np.linalg.solve(XtX, Xty)
     resid = y - X @ beta
-    dof = max(1, len(y) - int(np.sum(np.diag(np.linalg.solve(XtX, X.T @ X)))))
-    sigma2 = float(np.sum(resid ** 2) / dof)
+    eff_df = float(np.sum(np.diag(np.linalg.solve(XtX, Xw.T @ X))))
+    dof = max(1.0, float(len(y)) - eff_df)
+    sigma2 = float(np.sum(w * (resid ** 2)) / dof)
     cov = sigma2 * np.linalg.inv(XtX)
     se = np.sqrt(np.maximum(np.diag(cov), 1e-12))
     return beta, se, float(np.sqrt(sigma2))
 
 
-def compute_2025_driver_priors(rl_2025: pd.DataFrame, ql_2025: pd.DataFrame) -> dict[str, dict[str, float]]:
-    """Compute strictly teammate-relative 2025 driver priors (era='2025_ground_effect_drs').
+def compute_recency_weights(rounds: np.ndarray, max_round: int, half_life: float | None) -> np.ndarray:
+    """Exponential recency weights across 2026 rounds (None = uniform 1.0)."""
+    if half_life is None or half_life <= 0:
+        return np.ones(len(rounds), dtype=float)
+    age_rounds = np.maximum(0.0, float(max_round) - rounds.astype(float))
+    return np.power(0.5, age_rounds / float(half_life))
 
-    Never extracts 2025 team pace or 2025 DRS overtaking parameters.
-    Returns per-driver relative race pace, relative quali pace, consistency ratio, and wet pace delta.
-    """
+
+def compute_2025_driver_priors(rl_2025: pd.DataFrame, ql_2025: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Compute strictly teammate-relative 2025 driver priors (era='2025_ground_effect_drs')."""
     out: dict[str, dict[str, float]] = {
         "race_rel_delta_s": {},
         "quali_rel_delta_s": {},
@@ -80,16 +136,12 @@ def compute_2025_driver_priors(rl_2025: pd.DataFrame, ql_2025: pd.DataFrame) -> 
         "sigma_ratio": {},
         "deg_rel_mult": {},
     }
-    # 1. 2025 teammate-relative race pace on clean green dry laps
     c25 = rl_2025[rl_2025["is_clean_green_dry_lap"]].copy()
     if not c25.empty:
-        # Remove session + compound + age baseline
         c25["sess_med"] = c25.groupby("session_key")["lap_duration"].transform("median")
         c25["rel_lap"] = c25["lap_duration"] - c25["sess_med"]
-        # Within each (session, team), driver delta vs team-session mean
         c25["team_sess_mean"] = c25.groupby(["session_key", "team_norm"])["rel_lap"].transform("mean")
         c25["drv_vs_tm"] = c25["rel_lap"] - c25["team_sess_mean"]
-        # Shrink driver-vs-teammate mean
         g = c25.groupby("driver_code")["drv_vs_tm"].agg(["mean", "count", "std"])
         glob_std = float(c25["drv_vs_tm"].std()) if len(c25) > 20 else 0.6
         for drv, row in g.iterrows():
@@ -98,7 +150,6 @@ def compute_2025_driver_priors(rl_2025: pd.DataFrame, ql_2025: pd.DataFrame) -> 
             if pd.notna(row["std"]) and n >= 40:
                 out["sigma_ratio"][str(drv)] = float(np.clip((row["std"] / max(glob_std, 0.1)), 0.80, 1.25))
 
-        # Tire management slope relative to session-compound mean
         c25["age_c"] = c25["tyre_age_laps"].fillna(10.0) - c25.groupby(["session_key", "compound"])["tyre_age_laps"].transform("mean")
         c25["lap_c"] = c25["rel_lap"] - c25.groupby(["session_key", "driver_code", "stint_number"])["rel_lap"].transform("mean")
         slopes = {}
@@ -106,15 +157,13 @@ def compute_2025_driver_priors(rl_2025: pd.DataFrame, ql_2025: pd.DataFrame) -> 
             x = grp["age_c"].to_numpy()
             y = grp["lap_c"].to_numpy()
             if len(x) >= 60 and np.var(x) > 4.0:
-                sl = float(np.cov(x, y)[0, 1] / np.var(x))
-                slopes[str(drv)] = sl
+                slopes[str(drv)] = float(np.cov(x, y)[0, 1] / np.var(x))
         if slopes:
             med_sl = float(np.median(list(slopes.values())))
             for drv, sl in slopes.items():
                 ratio = (sl / max(med_sl, 0.02)) if med_sl > 0.01 else 1.0
                 out["deg_rel_mult"][drv] = float(np.clip(0.5 + 0.5 * ratio, 0.85, 1.15))
 
-    # 2. 2025 wet pace relative to session wet median
     w25 = rl_2025[(rl_2025["is_wet_lap"]) & (rl_2025["track_status"] == "GREEN") & (~rl_2025["is_pit_in_lap"]) & (~rl_2025["is_pit_out_lap"]) & (rl_2025["lap_duration"].notna())].copy()
     if not w25.empty:
         w25["sess_med"] = w25.groupby("session_key")["lap_duration"].transform("median")
@@ -126,10 +175,8 @@ def compute_2025_driver_priors(rl_2025: pd.DataFrame, ql_2025: pd.DataFrame) -> 
             n = float(row["count"])
             out["wet_rel_delta_s"][str(drv)] = float(np.clip(row["mean"] * (n / (n + 25.0)), -0.6, 0.6))
 
-    # 3. 2025 teammate-relative qualifying pace
     qf25 = ql_2025[(ql_2025["is_flying_lap"]) & (~ql_2025["is_wet_lap"]) & (~ql_2025["is_deleted_track_limits"])].copy()
     if not qf25.empty:
-        # Best lap per driver per session
         best25 = qf25.groupby(["session_key", "team_norm", "driver_code"], as_index=False)["lap_duration"].min()
         best25["tm_mean"] = best25.groupby(["session_key", "team_norm"])["lap_duration"].transform("mean")
         best25["drv_q_vs_tm"] = (best25["lap_duration"] - best25["tm_mean"]).clip(-1.5, 1.5)
@@ -146,32 +193,30 @@ def fit_race_pace_and_tires(
     all_2026_events: pd.DataFrame,
     priors_2025: dict[str, dict[str, float]] | None = None,
     prior_weight: float = 0.0,
+    decay_half_life: float | None = None,
+    use_c1_c5: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Fit hierarchical race pace, tire warm-up/degradation, traffic, driver tendencies & uncertainties."""
+    """Fit hierarchical race pace, C1-C5 & nominal tire wear, traffic, driver tendencies & uncertainties."""
     df = train_rl[train_rl["is_clean_green_dry_lap"]].copy()
     df = df.dropna(subset=["lap_duration", "tyre_age_laps", "fuel_fraction"])
     df["age"] = df["tyre_age_laps"].clip(0, 55).astype(float)
     df["is_lap0"] = (df["age"] <= 0.5).astype(float)
     df["laps_rem_c"] = (df["laps_remaining"] - df["total_race_laps"] * 0.5).astype(float)
+    df["c_compound"] = [get_pirelli_c_compound(str(c), str(cp)) for c, cp in zip(df["circuit"], df["compound"])]
 
-    # Track typical temp
     trk_temps = df.groupby("circuit")["track_temperature"].median().to_dict()
     df["temp_c"] = [
         float(np.clip(t - trk_temps.get(c, 33.0), -15.0, 15.0)) if pd.notna(t) else 0.0
         for t, c in zip(df["track_temperature"], df["circuit"])
     ]
-    # Dirty-air basis function (exponential decay with cutoff 1.8s, decay 0.85s)
     gap = df["gap_ahead_before_lap"].fillna(10.0).astype(float)
     df["dirty_air_basis"] = np.where((gap > 0.05) & (gap < 1.8), np.exp(-gap / 0.85), 0.0)
 
     circuits = sorted(df["circuit"].unique().tolist())
+    all_roster_drivers = {r[1] for r in PRIMARY_2026_SEATS_ORDER} | {r[1] for r in RESERVE_2026_DRIVERS}
     teams = sorted(set(df["team_norm"].unique().tolist()) | {r[0] for r in PRIMARY_2026_SEATS_ORDER})
-    drivers = sorted(set(df["driver_code"].unique().tolist()) | {r[1] for r in PRIMARY_2026_SEATS_ORDER})
+    drivers = sorted(set(df["driver_code"].unique().tolist()) | all_roster_drivers)
 
-    # Design matrix columns:
-    # circuits (C), teams (T), drivers (D), fuel (1), temp (1), dirty_air (1),
-    # compound_SOFT (1), compound_HARD (1), warmup_lap0 (1),
-    # age_SOFT (1), age_MED (1), age_HARD (1), age2_SOFT (1), age2_MED (1), age2_HARD (1)
     n = len(df)
     c_idx = {c: i for i, c in enumerate(circuits)}
     t_idx = {t: i for i, t in enumerate(teams)}
@@ -210,16 +255,16 @@ def fit_race_pace_and_tires(
     X[:, off_cont + 10] = is_m * (age ** 2) / 100.0
     X[:, off_cont + 11] = is_h * (age ** 2) / 100.0
 
-    # Regularization vector: very tiny on circuits (intercepts), moderate on teams, stronger on drivers (to resolve team-driver collinearity!)
     penalties = np.ones(p, dtype=float)
     penalties[:off_t] = 1e-3
     penalties[off_t:off_d] = 8.0
     penalties[off_d:off_cont] = 45.0
     penalties[off_cont:] = np.array([1.0, 20.0, 15.0, 5.0, 5.0, 20.0, 20.0, 20.0, 20.0, 80.0, 80.0, 80.0])
 
-    beta, se, resid_sigma = ridge_with_se(X, y, penalties)
+    max_rnd = int(df["round_number"].max()) if len(df) else 1
+    weights = compute_recency_weights(df["round_number"].to_numpy(), max_rnd, decay_half_life)
+    beta, se, resid_sigma = ridge_with_se(X, y, penalties, sample_weight=weights)
 
-    # Extract parameters and center team/driver deltas cleanly so circuit base stays anchored
     circ_base = {c: float(beta[c_idx[c]]) for c in circuits}
     team_raw = {t: float(beta[off_t + t_idx[t]]) for t in teams}
     team_mean = float(np.mean(list(team_raw.values())))
@@ -228,11 +273,9 @@ def fit_race_pace_and_tires(
 
     drv_raw = {d: float(beta[off_d + d_idx[d]]) for d in drivers}
     drv_se = {d: round(float(se[off_d + d_idx[d]]), 4) for d in drivers}
-    # Shift circuit base by team_mean so predictions are invariant
     for c in circ_base:
         circ_base[c] = round(circ_base[c] + team_mean, 3)
 
-    # Optional 2025 driver-relative prior shrinkage (only if prior_weight > 0)
     drv_delta: dict[str, float] = {}
     for d in drivers:
         v26 = drv_raw[d]
@@ -242,7 +285,6 @@ def fit_race_pace_and_tires(
         else:
             drv_delta[d] = round(v26, 4)
 
-    # Physical constraints on continuous parameters
     fuel_s_per_lap = float(np.clip(beta[off_cont + 0], 0.025, 0.095))
     temp_s_per_c = float(np.clip(beta[off_cont + 1], -0.04, 0.02))
     dirty_air_max = float(np.clip(beta[off_cont + 2], 0.08, 0.65))
@@ -250,8 +292,6 @@ def fit_race_pace_and_tires(
     comp_hard = float(np.clip(beta[off_cont + 4], 0.08, 0.85))
     warmup_lap0 = float(np.clip(beta[off_cont + 5], 0.05, 0.90))
 
-    # Enforce physically plausible positive degradation ordering SOFT >= MEDIUM >= HARD
-    # Capped to empirically realistic 2026 Pirelli durability (prevents collinear fuel/deg blowup on 40+ lap stints)
     deg_lin_m = float(np.clip(beta[off_cont + 7], 0.010, 0.026))
     deg_lin_s = float(np.clip(max(beta[off_cont + 6], deg_lin_m * 1.35), 0.018, 0.042))
     deg_lin_h = float(np.clip(min(beta[off_cont + 8], deg_lin_m * 0.72), 0.006, 0.018))
@@ -259,13 +299,70 @@ def fit_race_pace_and_tires(
     deg_q_m = float(np.clip(beta[off_cont + 10] / 100.0, 0.0, 0.00012))
     deg_q_h = float(np.clip(beta[off_cont + 11] / 100.0, 0.0, 0.00006))
 
-    # Compute residuals for secondary hierarchical components:
-    # 1) team x circuit affinity (heavily shrunk)
-    # 2) track degradation multiplier
-    # 3) driver consistency sigma
-    # 4) driver tire management factor
     df["pred_main"] = X @ beta
     df["resid"] = y - df["pred_main"]
+
+    # Fit Pirelli C1-C5 wear & cliff adjustment multipliers (shrunk, physics-ordered C1 <= C2 <= C3 <= C4 <= C5)
+    # Kept modest so C1-C5 compound stiffness differentiates allocations without double-counting nominal SOFT/MED/HARD deg.
+    c_deg_mult_raw: dict[str, float] = {}
+    c_pace_step_s: dict[str, float] = {"C1": 0.24, "C2": 0.12, "C3": 0.0, "C4": -0.12, "C5": -0.24}
+    c_default_deg_mult = {"C1": 0.90, "C2": 0.95, "C3": 1.00, "C4": 1.05, "C5": 1.10}
+    c_compounds_table: dict[str, dict[str, float]] = {}
+
+    if use_c1_c5:
+        for cc in PIRELLI_C_COMPOUNDS:
+            sub = df[df["c_compound"] == cc]
+            a = sub["age"].to_numpy()
+            rv = sub["resid"].clip(-2.2, 2.2).to_numpy()
+            if len(a) >= 120 and np.var(a) > 9.0:
+                extra_sl = float(np.cov(a, rv)[0, 1] / np.var(a))
+                emp_m = 1.0 + (extra_sl / max(deg_lin_m, 0.025)) * (len(a) / (len(a) + 800.0))
+                blended = 0.45 * emp_m + 0.55 * c_default_deg_mult[cc]
+                c_deg_mult_raw[cc] = float(np.clip(blended, 0.86, 1.14))
+            else:
+                c_deg_mult_raw[cc] = c_default_deg_mult[cc]
+        ordered = [c_deg_mult_raw[cc] for cc in PIRELLI_C_COMPOUNDS]
+        for i in range(1, len(ordered)):
+            if ordered[i] < ordered[i - 1]:
+                avg = 0.5 * (ordered[i] + ordered[i - 1])
+                ordered[i - 1] = avg
+                ordered[i] = avg
+        c3_ref = max(ordered[2], 0.5)
+        for i, cc in enumerate(PIRELLI_C_COMPOUNDS):
+            dm = float(np.clip(ordered[i] / c3_ref, 0.86, 1.14))
+            cm = float(np.clip(1.0 / np.sqrt(dm), 0.92, 1.10))
+            c_compounds_table[cc] = {
+                "deg_multiplier": round(dm, 4),
+                "cliff_multiplier": round(cm, 4),
+                "relative_grip_s": round(c_pace_step_s[cc], 4),
+            }
+    else:
+        for cc in PIRELLI_C_COMPOUNDS:
+            c_compounds_table[cc] = {"deg_multiplier": 1.0, "cliff_multiplier": 1.0, "relative_grip_s": 0.0}
+
+    # Allocation-level circuit energy prior for unseen tracks (computed AFTER removing C-compound multiplier!)
+    alloc_energy_prior: dict[str, float] = {}
+    nom_deg_map = {"SOFT": deg_lin_s, "MEDIUM": deg_lin_m, "HARD": deg_lin_h}
+    c_adj_extra = np.array([
+        nom_deg_map.get(str(cp), deg_lin_m) * float(a) * (c_compounds_table[str(cc)]["deg_multiplier"] - 1.0)
+        for cp, a, cc in zip(df["compound"], df["age"], df["c_compound"])
+    ], dtype=float)
+    df["resid_c_adj"] = df["resid"] - c_adj_extra
+    for alloc_key, grp_circs, prior_val in [
+        ("C1-C2-C3", [c for c, m in CIRCUIT_PIRELLI_AND_SPRINT.items() if m["HARD"] == "C1"], 1.18),
+        ("C2-C3-C4", [c for c, m in CIRCUIT_PIRELLI_AND_SPRINT.items() if m["HARD"] == "C2"], 1.00),
+        ("C3-C4-C5", [c for c, m in CIRCUIT_PIRELLI_AND_SPRINT.items() if m["HARD"] == "C3"], 0.92),
+    ]:
+        sub = df[df["circuit"].isin(grp_circs)]
+        a = sub["age"].to_numpy()
+        rv = sub["resid_c_adj"].clip(-2.2, 2.2).to_numpy()
+        if len(a) >= 150 and np.var(a) > 9.0:
+            extra_sl = float(np.cov(a, rv)[0, 1] / np.var(a))
+            emp_val = 1.0 + (extra_sl / max(deg_lin_m, 0.025)) * (len(a) / (len(a) + 600.0))
+            m_val = 0.50 * emp_val + 0.50 * prior_val
+            alloc_energy_prior[alloc_key] = round(float(np.clip(m_val, 0.86, 1.28)), 3)
+        else:
+            alloc_energy_prior[alloc_key] = prior_val
 
     team_track_delta: dict[str, float] = {}
     for (tm, circ), grp in df.groupby(["team_norm", "circuit"]):
@@ -274,7 +371,6 @@ def fit_race_pace_and_tires(
         shrunk = m_g * (n_g / (n_g + 45.0))
         team_track_delta[f"{tm}||{circ}"] = round(float(np.clip(shrunk, -0.55, 0.55)), 4)
 
-    # Track degradation multiplier from circuit-level age slope on residuals
     track_deg_mult: dict[str, float] = {}
     for circ, grp in df.groupby("circuit"):
         a = grp["age"].to_numpy()
@@ -286,7 +382,6 @@ def fit_race_pace_and_tires(
         else:
             track_deg_mult[str(circ)] = 1.0
 
-    # Driver consistency sigma (robust MAD-based trimmed sigma shrunk to global)
     trim_res = df["resid"].clip(-2.2, 2.2)
     global_sigma = float(np.clip(1.4826 * np.median(np.abs(trim_res - np.median(trim_res))), 0.25, 0.70))
     drv_sigma: dict[str, float] = {}
@@ -302,7 +397,6 @@ def fit_race_pace_and_tires(
         else:
             drv_sigma[drv] = round(global_sigma, 4)
 
-    # Driver tire management factor (shrunk empirical Bayes)
     drv_deg_mult: dict[str, float] = {}
     for drv in drivers:
         sub = df[df["driver_code"] == drv]
@@ -317,7 +411,6 @@ def fit_race_pace_and_tires(
         else:
             drv_deg_mult[drv] = 1.0
 
-    # Driver wet pace adjustment (shrunk strongly toward 0.0)
     wet_df = train_rl[(train_rl["is_wet_lap"]) & (train_rl["track_status"] == "GREEN") & (~train_rl["is_pit_in_lap"]) & (~train_rl["is_pit_out_lap"]) & (train_rl["lap_duration"].notna())].copy()
     drv_wet_delta: dict[str, float] = {d: 0.0 for d in drivers}
     if not wet_df.empty:
@@ -336,7 +429,6 @@ def fit_race_pace_and_tires(
             if drv in priors_2025["wet_rel_delta_s"]:
                 drv_wet_delta[drv] = round(float(prior_weight * priors_2025["wet_rel_delta_s"][drv]), 4)
 
-    # Estimate observed cliff ages from 93rd percentile dry stint lengths in train (ex-Monaco outlier)
     st_src = train_rl[(train_rl["compound"].isin(DRY_COMPOUNDS)) & (train_rl["circuit"] != "Monte Carlo")]
     stint_max_age = st_src.groupby(["session_key", "driver_number", "stint_number", "compound"])["tyre_age_laps"].max().reset_index()
     cliff_s = float(np.clip(stint_max_age.loc[stint_max_age["compound"] == "SOFT", "tyre_age_laps"].quantile(0.93) if (stint_max_age["compound"] == "SOFT").any() else 27.0, 24.0, 32.0))
@@ -352,6 +444,7 @@ def fit_race_pace_and_tires(
         "global_lap_sigma_s": round(global_sigma, 4),
         "fuel_s_per_lap": round(fuel_s_per_lap, 5),
         "track_temp_s_per_c": round(temp_s_per_c, 5),
+        "recency_decay_half_life_rounds": decay_half_life,
         "train_clean_laps": int(len(df)),
         "train_resid_rmse_s": round(float(np.sqrt(np.mean(df["resid"] ** 2))), 4),
     }
@@ -364,6 +457,8 @@ def fit_race_pace_and_tires(
             "INTERMEDIATE": {"base_offset_s": 0.0, "warmup_lap0_s": 0.35, "deg_linear_s": 0.022, "deg_quad_s": 0.00005, "cliff_age": 35.0, "cliff_slope_s": 0.045},
             "WET": {"base_offset_s": 0.0, "warmup_lap0_s": 0.40, "deg_linear_s": 0.015, "deg_quad_s": 0.00004, "cliff_age": 42.0, "cliff_slope_s": 0.035},
         },
+        "pirelli_c_compounds": c_compounds_table,
+        "allocation_energy_priors": alloc_energy_prior,
         "driver_deg_multiplier": drv_deg_mult,
     }
 
@@ -371,6 +466,7 @@ def fit_race_pace_and_tires(
         "dirty_air_cutoff_s": 1.8,
         "dirty_air_max_penalty_s": round(dirty_air_max, 4),
         "dirty_air_decay_s": 0.85,
+        "blue_flag_delay_base_s": 0.38,
         "era_note": "2026 Active Aero + Manual Override Mode era (no legacy DRS drag-reduction step).",
     }
 
@@ -380,8 +476,84 @@ def fit_race_pace_and_tires(
         "car_driver_separation_note": "Within-team driver contrasts have lower uncertainty than separating absolute team baseline from paired-driver mean; rookie/stand-in seats have wider SEs.",
     }
 
-    track_aux = {"circ_base": circ_base, "track_deg_mult": track_deg_mult, "trk_temps": trk_temps}
+    track_aux = {
+        "circ_base": circ_base,
+        "track_deg_mult": track_deg_mult,
+        "trk_temps": trk_temps,
+        "alloc_energy_prior": alloc_energy_prior,
+    }
     return race_pace_dict, tires_dict, traffic_dict, uncertainty_dict, track_aux
+
+
+def fit_rcm_steward_and_red_flag_rates(
+    race_rcm: pd.DataFrame | None,
+    train_rl: pd.DataFrame,
+    train_max_round: int,
+) -> tuple[dict[str, Any], dict[str, float]]:
+    """Fit 2026 race red-flag probability, track-limits strike rate, and steward 5s/10s penalty rates."""
+    circuits = sorted(train_rl["circuit"].unique().tolist())
+    total_race_laps = max(1, int(train_rl[["session_key", "lap_number"]].drop_duplicates().shape[0]))
+    total_car_laps = max(1, int(len(train_rl)))
+
+    if race_rcm is None or race_rcm.empty:
+        return (
+            {
+                "red_flag_base_prob_per_lap": 0.0022,
+                "track_limits_strike_prob_per_lap": 0.011,
+                "collision_5s_prob_on_overtake": 0.0045,
+                "collision_10s_prob_on_overtake": 0.0030,
+                "double_stack_threshold_s": 5.5,
+                "double_stack_service_s": 4.2,
+                "team_order_yield_loss_s": 0.35,
+            },
+            {c: 1.0 for c in circuits},
+        )
+
+    rcm_tr = race_rcm[race_rcm["round_number"] <= train_max_round].copy()
+    msg = rcm_tr["message"].fillna("").astype(str)
+
+    # Distinct mid-race red-flag events (filter lap_number >= 1 to exclude pre-start / post-race system flags)
+    lap_col = rcm_tr["lap_number"].fillna(0) if "lap_number" in rcm_tr.columns else pd.Series(0, index=rcm_tr.index)
+    rf_rows = rcm_tr[msg.str.contains("RED FLAG", case=False) & (lap_col >= 1)]
+    n_rf_events = int(rf_rows.groupby("session_key")["lap_number"].nunique().sum()) if not rf_rows.empty else 0
+    rf_prob = float(np.clip((n_rf_events + 0.5) / (total_race_laps + 300.0), 0.0010, 0.0040))
+
+    # Track-limits violations per car-lap
+    tl_mask = msg.str.contains("TRACK LIMITS|DELETED", case=False)
+    n_tl = int(tl_mask.sum())
+    tl_base = float(np.clip(n_tl / max(total_car_laps, 1), 0.004, 0.025))
+
+    circ_tl_race_mult: dict[str, float] = {}
+    for c in circuits:
+        c_car_laps = max(1, int((train_rl["circuit"] == c).sum()))
+        c_tl = int(rcm_tr[(rcm_tr["circuit"] == c) & tl_mask].shape[0])
+        shrunk = (c_tl + 10.0) / (c_car_laps + 10.0 / max(tl_base, 0.005))
+        circ_tl_race_mult[c] = round(float(np.clip(shrunk / max(tl_base, 0.005), 0.50, 2.20)), 3)
+
+    # 5s / 10s steward penalties (excluding SERVED duplicates)
+    iss_mask = (~msg.str.contains("PENALTY SERVED", case=False))
+    n_5s = int((msg.str.contains("5 SECOND TIME PENALTY", case=False) & iss_mask).sum())
+    n_10s = int((msg.str.contains("10 SECOND TIME PENALTY", case=False) & iss_mask).sum())
+    n_battles = max(200, int((train_rl["gap_ahead_before_lap"].fillna(10.0) <= 1.5).sum()))
+    p_5s = float(np.clip((n_5s + 2.0) / (n_battles * 1.8), 0.0020, 0.0120))
+    p_10s = float(np.clip((n_10s + 1.5) / (n_battles * 1.8), 0.0015, 0.0090))
+
+    return (
+        {
+            "red_flag_base_prob_per_lap": round(rf_prob, 5),
+            "track_limits_strike_prob_per_lap": round(tl_base, 5),
+            "collision_5s_prob_on_overtake": round(p_5s, 5),
+            "collision_10s_prob_on_overtake": round(p_10s, 5),
+            "double_stack_threshold_s": 5.5,
+            "double_stack_service_s": 4.2,
+            "team_order_yield_loss_s": 0.35,
+            "train_rcm_red_flags": n_rf_events,
+            "train_rcm_track_limits": n_tl,
+            "train_rcm_5s_penalties": n_5s,
+            "train_rcm_10s_penalties": n_10s,
+        },
+        circ_tl_race_mult,
+    )
 
 
 def fit_starts_overtaking_incidents_pit(
@@ -389,9 +561,12 @@ def fit_starts_overtaking_incidents_pit(
     race_pace: dict[str, Any],
     tires: dict[str, Any],
     track_aux: dict[str, Any],
+    race_rcm: pd.DataFrame | None = None,
+    train_max_round: int = 22,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, dict[str, float]]]:
-    """Fit Lap-1 starts, 2026 overtaking/defending, incidents/SC/VSC, pit loss, and learned pit policy."""
-    drivers = sorted(set(train_rl["driver_code"].unique().tolist()) | {r[1] for r in PRIMARY_2026_SEATS_ORDER})
+    """Fit Lap-1 starts, 2026 overtaking/defending, incidents/SC/VSC/Red-Flag/Stewards, pit loss, and learned pit policy."""
+    all_roster_drivers = {r[1] for r in PRIMARY_2026_SEATS_ORDER} | {r[1] for r in RESERVE_2026_DRIVERS}
+    drivers = sorted(set(train_rl["driver_code"].unique().tolist()) | all_roster_drivers)
     teams = sorted(set(train_rl["team_norm"].unique().tolist()) | {r[0] for r in PRIMARY_2026_SEATS_ORDER})
     circuits = sorted(train_rl["circuit"].unique().tolist())
 
@@ -408,7 +583,6 @@ def fit_starts_overtaking_incidents_pit(
         sub = l1[l1["team_norm"] == t]["gain"]
         team_start_gain[t] = round(float(sub.mean() * (len(sub) / (len(sub) + 18.0))) if len(sub) > 0 else 0.0, 3)
 
-    # Lap 1 launch penalty over clean green lap
     l1_excess = (l1["lap_duration"] - l1["session_median_green_lap"]).dropna()
     l1_excess = l1_excess[(l1_excess > 1.0) & (l1_excess < 18.0)]
     launch_pen = float(np.clip(l1_excess.median() if len(l1_excess) > 10 else 5.8, 3.0, 9.5))
@@ -420,7 +594,7 @@ def fit_starts_overtaking_incidents_pit(
         "lap1_launch_penalty_s": round(launch_pen, 3),
     }
 
-    # 2. 2026 Overtaking & Defending (NO legacy DRS; strictly 2026 close battles!)
+    # 2. 2026 Overtaking & Defending
     btl = train_rl[
         (train_rl["track_status"] == "GREEN")
         & (train_rl["prev_lap_track_status"] == "GREEN")
@@ -433,10 +607,8 @@ def fit_starts_overtaking_incidents_pit(
         & (train_rl["ahead_drv"].notna())
     ].copy()
 
-    # Estimate expected free-air pace difference (defender minus attacker) using fitted pace params
     comp_off = {k: v["base_offset_s"] for k, v in tires["compounds"].items()}
     comp_deg = {k: v["deg_linear_s"] for k, v in tires["compounds"].items()}
-    # Build lookup of driver->team in train_rl
     d_team = train_rl.groupby("driver_number")["team_norm"].agg(lambda s: s.mode().iloc[0]).to_dict()
     d_code = train_rl.groupby("driver_number")["driver_code"].agg(lambda s: s.mode().iloc[0]).to_dict()
 
@@ -480,7 +652,6 @@ def fit_starts_overtaking_incidents_pit(
         clf_ov.fit(X_ov, y_ov)
         ov_int = float(clf_ov.intercept_[0])
         ov_b_pace, ov_b_gap, ov_b_age, ov_b_wet = [float(x) for x in clf_ov.coef_[0]]
-        # Enforce physically signed direction for pace_adv (>= 0.15) and gap (<= -0.3)
         ov_b_pace = max(ov_b_pace, 0.15)
         ov_b_gap = min(ov_b_gap, -0.30)
         btl["pred_p"] = clf_ov.predict_proba(X_ov)[:, 1]
@@ -488,7 +659,6 @@ def fit_starts_overtaking_incidents_pit(
         ov_int, ov_b_pace, ov_b_gap, ov_b_age, ov_b_wet = -0.8, 0.65, -1.3, 0.035, -0.25
         btl["pred_p"] = 0.18
 
-    # Shrunk circuit overtaking difficulty & driver attacking / defending tendencies
     base_ov_rate = float(np.clip(y_ov.mean() if len(y_ov) > 0 else 0.16, 0.05, 0.40))
     circ_ov_logit: dict[str, float] = {}
     for c in circuits:
@@ -510,7 +680,6 @@ def fit_starts_overtaking_incidents_pit(
             drv_att_logit[d] = 0.0
         sub_d = btl[btl["def_code"] == d]
         if len(sub_d) >= 12:
-            # Positive defend_logit means HARDER to overtake (lower observed pass rate than predicted)
             diff = float(sub_d["pred_p"].mean() - sub_d["overtook_ahead"].mean())
             drv_def_logit[d] = round(float(np.clip(diff * 3.5 * (len(sub_d) / (len(sub_d) + 55.0)), -0.45, 0.45)), 3)
         else:
@@ -528,7 +697,7 @@ def fit_starts_overtaking_incidents_pit(
         "train_base_overtake_rate": round(base_ov_rate, 4),
     }
 
-    # 3. Mistakes, Retirements, SC/VSC, Pit Loss
+    # 3. Mistakes, Retirements, SC/VSC, Red Flags, Steward Penalties, Pit Loss
     green_nonpit = train_rl[(train_rl["track_status"] == "GREEN") & (train_rl["lap_number"] > 2) & (~train_rl["is_pit_in_lap"]) & (~train_rl["is_pit_out_lap"])]
     mis_base = float(np.clip(green_nonpit["is_lap_mistake"].mean() if len(green_nonpit) > 0 else 0.009, 0.003, 0.025))
     drv_mis_mult = {}
@@ -552,7 +721,6 @@ def fit_starts_overtaking_incidents_pit(
         else:
             team_ret_mult[t] = 1.0
 
-    # SC & VSC initiation rate per race lap (from unique session-lap transitions into SC / VSC)
     sess_laps = train_rl[["session_key", "circuit", "lap_number", "track_status"]].drop_duplicates().sort_values(["session_key", "lap_number"])
     sess_laps["prev_st"] = sess_laps.groupby("session_key")["track_status"].shift(1).fillna("GREEN")
     sc_starts = ((sess_laps["track_status"] == "SC") & (sess_laps["prev_st"] != "SC")).sum()
@@ -561,13 +729,11 @@ def fit_starts_overtaking_incidents_pit(
     sc_prob = float(np.clip(sc_starts / green_laps_total, 0.006, 0.032))
     vsc_prob = float(np.clip(vsc_starts / green_laps_total, 0.005, 0.028))
 
-    # SC and VSC lap time multipliers
     sc_laps_df = train_rl[(train_rl["track_status"] == "SC") & (~train_rl["is_pit_in_lap"]) & (~train_rl["is_pit_out_lap"]) & (train_rl["lap_duration"].notna())]
     vsc_laps_df = train_rl[(train_rl["track_status"] == "VSC") & (~train_rl["is_pit_in_lap"]) & (~train_rl["is_pit_out_lap"]) & (train_rl["lap_duration"].notna())]
     sc_mult = float(np.clip((sc_laps_df["lap_duration"] / sc_laps_df["session_median_green_lap"]).median() if len(sc_laps_df) > 20 else 1.38, 1.25, 1.55))
     vsc_mult = float(np.clip((vsc_laps_df["lap_duration"] / vsc_laps_df["session_median_green_lap"]).median() if len(vsc_laps_df) > 20 else 1.28, 1.15, 1.42))
 
-    # Circuit pit loss (from pit-in + pit-out excess over median green lap, cross-checked with OpenF1 lane_duration)
     train_rl_sorted = train_rl.sort_values(["session_key", "driver_number", "lap_number"]).copy()
     train_rl_sorted["next_lap_dur"] = train_rl_sorted.groupby(["session_key", "driver_number"])["lap_duration"].shift(-1)
     green_pits = train_rl_sorted[(train_rl_sorted["is_pit_in_lap"]) & (train_rl_sorted["track_status"] == "GREEN") & (train_rl_sorted["lap_duration"].notna()) & (train_rl_sorted["next_lap_dur"].notna())].copy()
@@ -583,16 +749,16 @@ def fit_starts_overtaking_incidents_pit(
     stop_durs = stop_durs[(stop_durs > 1.8) & (stop_durs < 6.5)]
     stop_sigma = float(np.clip(stop_durs.std() if len(stop_durs) > 20 else 0.55, 0.30, 0.90))
 
-    # Circuit SC multiplier
     circ_sc_mult: dict[str, float] = {}
     for c in circuits:
         sub = sess_laps[sess_laps["circuit"] == c]
         n_ev = ((sub["track_status"].isin(["SC", "VSC"])) & (sub["prev_st"] == "GREEN")).sum()
         n_g = max(1, int((sub["prev_st"] == "GREEN").sum()))
-        obs_rate = n_ev / n_g
         base_tot = sc_prob + vsc_prob
         shrunk_rate = (n_ev + 1.5) / (n_g + 1.5 / max(base_tot, 0.01))
         circ_sc_mult[c] = round(float(np.clip(shrunk_rate / max(base_tot, 0.01), 0.60, 1.75)), 3)
+
+    rcm_rates, circ_tl_race_mult = fit_rcm_steward_and_red_flag_rates(race_rcm, train_rl, train_max_round)
 
     incidents_dict = {
         "mistake_base_prob": round(mis_base, 5),
@@ -608,9 +774,10 @@ def fit_starts_overtaking_incidents_pit(
         "vsc_pit_discount_s": 6.5,
         "pit_stop_sigma_s": round(stop_sigma, 3),
         "global_pit_loss_green_s": round(global_pit_loss, 2),
+        **rcm_rates,
     }
 
-    # 4. Learned Team Pit-Timing & Compound Choice Policies (strictly causal features!)
+    # 4. Learned Team Pit-Timing & Compound Choice Policies
     pit_df = train_rl[
         (train_rl["lap_number"] >= 4)
         & (train_rl["laps_remaining"] >= 2)
@@ -636,7 +803,6 @@ def fit_starts_overtaking_incidents_pit(
     pit_df["stint_ge2"] = (pit_df["stint_number"].fillna(1) >= 2).astype(float)
     pit_df["stint_ge3"] = (pit_df["stint_number"].fillna(1) >= 3).astype(float)
 
-    # Exclude Monaco 2026 special mandatory-stop outlier when fitting general dry pit hazard
     pit_fit = pit_df[pit_df["circuit"] != "Monte Carlo"].copy()
     feat_cols = [
         "age_ratio", "age_ratio_sq", "rem_frac", "sc_active", "vsc_active",
@@ -669,7 +835,6 @@ def fit_starts_overtaking_incidents_pit(
         "train_pit_rate": round(float(y_pit.mean()), 5),
     }
 
-    # Multinomial compound choice on dry pit stops
     ps = pit_df[(pit_df["is_pit_in_lap"]) & (pit_df["next_compound"].isin(DRY_COMPOUNDS))].copy()
     ps["track_deg"] = [td_map.get(c, 1.0) for c in ps["circuit"]]
     compound_model: dict[str, dict[str, float]] = {}
@@ -708,6 +873,7 @@ def fit_starts_overtaking_incidents_pit(
             "overtake_difficulty_logit": circ_ov_logit.get(c, 0.0),
             "pit_loss_green_s": circ_pit_loss.get(c, round(global_pit_loss, 2)),
             "sc_rate_multiplier": circ_sc_mult.get(c, 1.0),
+            "race_track_limits_multiplier": circ_tl_race_mult.get(c, 1.0),
         }
         for c in circuits
     }
@@ -718,6 +884,7 @@ def fit_qualifying_models(
     train_ql: pd.DataFrame,
     priors_2025: dict[str, dict[str, float]] | None = None,
     prior_weight: float = 0.0,
+    decay_half_life: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, float]], dict[str, Any]]:
     """Fit one-lap qualifying pace, track evolution, traffic, invalidation, and AI run-timing strictly on Qualifying data."""
     df = train_ql[
@@ -727,7 +894,6 @@ def fit_qualifying_models(
         & (train_ql["compound"].isin(DRY_COMPOUNDS))
         & (train_ql["lap_duration"].notna())
     ].copy()
-    # Filter obvious cool-down / aborted laps (> 1.06x session best)
     df = df[df["lap_duration"] <= df["session_best_lap"] * 1.06].copy()
 
     trk_temps = df.groupby("circuit")["track_temperature"].median().to_dict()
@@ -741,8 +907,9 @@ def fit_qualifying_models(
     df["traf_excess"] = np.maximum(0.0, df["concurrent_cars_on_track"].fillna(0.0).astype(float) - 8.0)
 
     circuits = sorted(df["circuit"].unique().tolist())
+    all_roster_drivers = {r[1] for r in PRIMARY_2026_SEATS_ORDER} | {r[1] for r in RESERVE_2026_DRIVERS}
     teams = sorted(set(df["team_norm"].unique().tolist()) | {r[0] for r in PRIMARY_2026_SEATS_ORDER})
-    drivers = sorted(set(df["driver_code"].unique().tolist()) | {r[1] for r in PRIMARY_2026_SEATS_ORDER})
+    drivers = sorted(set(df["driver_code"].unique().tolist()) | all_roster_drivers)
 
     c_idx = {c: i for i, c in enumerate(circuits)}
     t_idx = {t: i for i, t in enumerate(teams)}
@@ -751,7 +918,6 @@ def fit_qualifying_models(
     off_t = len(circuits)
     off_d = off_t + len(teams)
     off_cont = off_d + len(drivers)
-    # Continuous features: comp_MED, comp_HARD, used_flag, used_age, elapsed_m, is_Q2, is_Q3, traf_excess, temp_c
     p = off_cont + 9
     n = len(df)
     X = np.zeros((n, p), dtype=float)
@@ -778,7 +944,9 @@ def fit_qualifying_models(
     penalties[off_d:off_cont] = 18.0
     penalties[off_cont:] = np.array([6.0, 12.0, 15.0, 25.0, 15.0, 10.0, 10.0, 25.0, 25.0])
 
-    beta, se, resid_sigma = ridge_with_se(X, y, penalties)
+    max_rnd = int(df["round_number"].max()) if len(df) else 1
+    weights = compute_recency_weights(df["round_number"].to_numpy(), max_rnd, decay_half_life)
+    beta, se, resid_sigma = ridge_with_se(X, y, penalties, sample_weight=weights)
 
     circ_q_base = {c: float(beta[c_idx[c]]) for c in circuits}
     t_raw = {t: float(beta[off_t + t_idx[t]]) for t in teams}
@@ -808,7 +976,6 @@ def fit_qualifying_models(
     traf_slope = float(np.clip(beta[off_cont + 7], 0.005, 0.08))
     q_temp_coeff = float(np.clip(beta[off_cont + 8], -0.04, 0.02))
 
-    # Team x circuit qualifying interaction (shrunk)
     df["pred"] = X @ beta
     df["resid"] = y - df["pred"]
     team_track_q: dict[str, float] = {}
@@ -819,7 +986,6 @@ def fit_qualifying_models(
     trim_r = df["resid"].clip(-1.2, 1.2)
     q_noise = float(np.clip(1.4826 * np.median(np.abs(trim_r - np.median(trim_r))), 0.14, 0.38))
 
-    # Track limits / lap invalidation rate from ALL flying laps in train_ql
     all_fly = train_ql[train_ql["is_flying_lap"]].copy()
     inv_base = float(np.clip(all_fly["is_deleted_track_limits"].mean() if len(all_fly) > 0 else 0.045, 0.015, 0.12))
     circ_tl_mult: dict[str, float] = {}
@@ -840,7 +1006,6 @@ def fit_qualifying_models(
         else:
             drv_inv_mult[d] = 1.0
 
-    # Observed runs per driver per segment & red-flag rate
     runs_per_drv = (
         all_fly.groupby(["session_key", "segment", "driver_code"], as_index=False)["stint_number"]
         .nunique()
@@ -872,9 +1037,12 @@ def fit_qualifying_models(
         "invalidation_base_prob": round(inv_base, 4),
         "driver_invalidation_mult": drv_inv_mult,
         "red_flag_prob_per_min": round(rf_prob_per_min, 5),
+        "recency_decay_half_life_rounds": decay_half_life,
         "ai_run_policy": {
             "mean_runs_by_segment": mean_runs_seg,
             "safe_margin_s": {"Q1": -0.35, "Q2": -0.28},
+            "continuous_wet_stint_min_laps": 3,
+            "continuous_wet_stint_max_laps": 5,
         },
         "train_flying_laps": int(len(df)),
         "train_resid_rmse_s": round(float(np.sqrt(np.mean(df["resid"] ** 2))), 4),
@@ -896,8 +1064,11 @@ def assemble_full_params(
     events: pd.DataFrame,
     train_max_round: int,
     prior_weight: float = 0.0,
+    decay_half_life: float | None = None,
+    use_c1_c5: bool = True,
+    race_rcm: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Fit all model components on 2026 rounds <= train_max_round (+ optional 2025 driver prior)."""
+    """Fit all model components on 2026 rounds <= train_max_round (+ optional 2025 driver prior & recency decay)."""
     rl26 = rl[rl["year"] == 2026]
     ql26 = ql[ql["year"] == 2026]
     ev26 = events[events["year"] == 2026].sort_values("round_number")
@@ -910,28 +1081,30 @@ def assemble_full_params(
         priors_2025 = compute_2025_driver_priors(rl[rl["year"] == 2025], ql[ql["year"] == 2025])
 
     race_pace, tires, traffic, unc_race, track_aux = fit_race_pace_and_tires(
-        train_rl, ev26, priors_2025=priors_2025, prior_weight=prior_weight
+        train_rl, ev26, priors_2025=priors_2025, prior_weight=prior_weight,
+        decay_half_life=decay_half_life, use_c1_c5=use_c1_c5,
     )
     starts, overtaking, incidents, pit_policy, circ_race_ex = fit_starts_overtaking_incidents_pit(
-        train_rl, race_pace, tires, track_aux
+        train_rl, race_pace, tires, track_aux, race_rcm=race_rcm, train_max_round=train_max_round,
     )
+    quali_hl = (decay_half_life * 2.5) if decay_half_life else None
     quali_dict, circ_quali_ex, unc_quali = fit_qualifying_models(
-        train_ql, priors_2025=priors_2025, prior_weight=prior_weight
+        train_ql, priors_2025=priors_2025, prior_weight=prior_weight, decay_half_life=quali_hl,
     )
 
-    # Assemble circuit catalog for ALL 2026 circuits (using observed circuit base lap/laps from all completed events
-    # for track geometry/metadata, while keeping strictly train-only team/driver/strategy coefficients!)
-    # Note: for held-out circuits not in train rounds, we estimate base_race_lap_s & base_quali_lap_s from 2025
-    # (if raced in 2025) or circuit metadata when evaluating unseen tracks, OR record actual track geometry!
     tracks: dict[str, dict[str, Any]] = {}
     rl25 = rl[rl["year"] == 2025]
     ql25 = ql[ql["year"] == 2025]
+    alloc_priors = track_aux.get("alloc_energy_prior", {"C1-C2-C3": 1.22, "C2-C3-C4": 1.0, "C3-C4-C5": 0.90})
 
     for ev in ev26.itertuples(index=False):
         c = str(ev.circuit_short_name)
         in_train = ev.round_number <= train_max_round
-        # Total laps & track geometry are published FIA calendar constants known before the weekend
         tot_laps = int(rl26.loc[rl26["circuit"] == c, "total_race_laps"].max()) if (rl26["circuit"] == c).any() else 57
+        c_meta = CIRCUIT_PIRELLI_AND_SPRINT.get(c, {"HARD": "C2", "MEDIUM": "C3", "SOFT": "C4", "sprint_laps": max(15, round(tot_laps / 3.0))})
+        pirelli_alloc = {"HARD": c_meta["HARD"], "MEDIUM": c_meta["MEDIUM"], "SOFT": c_meta["SOFT"]}
+        alloc_key = f"{c_meta['HARD']}-{c_meta['MEDIUM']}-{c_meta['SOFT']}"
+        sprint_laps = int(c_meta["sprint_laps"])
 
         if in_train and c in track_aux["circ_base"]:
             base_r = track_aux["circ_base"][c]
@@ -941,14 +1114,12 @@ def assemble_full_params(
             ov_d = circ_race_ex.get(c, {}).get("overtake_difficulty_logit", 0.0)
             sc_m = circ_race_ex.get(c, {}).get("sc_rate_multiplier", 1.0)
             tl_m = circ_quali_ex.get(c, {}).get("track_limits_multiplier", 1.0)
+            rtl_m = circ_race_ex.get(c, {}).get("race_track_limits_multiplier", 1.0)
             ttemp = round(float(track_aux["trk_temps"].get(c, 33.0)), 1)
             base_source = "fitted_2026_train"
         else:
-            # Held-out 2026 circuit: anchor circuit base lap time from 2025 same circuit (+ era offset)
-            # without peeking at held-out 2026 lap times!
             c25_r = rl25[(rl25["circuit"] == c) & (rl25["is_clean_green_dry_lap"])]["lap_duration"]
             c25_q = ql25[(ql25["circuit"] == c) & (ql25["is_flying_lap"]) & (~ql25["is_wet_lap"])]["lap_duration"]
-            # Estimate global 2026-vs-2025 lap-time era shift on shared train circuits
             shared = set(track_aux["circ_base"].keys()) & set(rl25["circuit"].unique())
             if shared:
                 r_shifts = [
@@ -974,11 +1145,13 @@ def assemble_full_params(
                 base_q = round(float(c25_q.quantile(0.25)) + q_shift, 3)
             else:
                 base_q = round(base_r - 4.2, 3)
-            deg_m = 1.0
+            # Use Pirelli C1-C5 allocation energy prior for unseen circuits!
+            deg_m = float(alloc_priors.get(alloc_key, 1.0)) if use_c1_c5 else 1.0
             pit_l = incidents["global_pit_loss_green_s"]
             ov_d = 0.0
             sc_m = 1.0
             tl_m = 1.0
+            rtl_m = 1.0
             ttemp = 32.0
 
         tracks[c] = {
@@ -987,6 +1160,8 @@ def assemble_full_params(
             "country": str(ev.country),
             "round_number_2026": int(ev.round_number),
             "total_laps": tot_laps,
+            "sprint_laps": sprint_laps,
+            "pirelli_allocation": pirelli_alloc,
             "base_race_lap_s": base_r,
             "base_quali_lap_s": base_q,
             "pit_loss_green_s": pit_l,
@@ -994,26 +1169,31 @@ def assemble_full_params(
             "overtake_difficulty_logit": ov_d,
             "sc_rate_multiplier": sc_m,
             "track_limits_multiplier": tl_m,
+            "race_track_limits_multiplier": rtl_m,
             "typical_track_temp_c": ttemp,
             "calibration_source": base_source,
         }
 
-    # Add Yas Marina (Abu Dhabi R23, upcoming Dec 6, 2026) from 2025 circuit anchor + 2026 era shift!
+    # Yas Marina Circuit (Abu Dhabi R23)
     c25_ad_r = rl25[(rl25["circuit"].str.contains("Yas Marina", case=False, na=False)) & (rl25["is_clean_green_dry_lap"])]["lap_duration"]
     c25_ad_q = ql25[(ql25["circuit"].str.contains("Yas Marina", case=False, na=False)) & (ql25["is_flying_lap"]) & (~ql25["is_wet_lap"])]["lap_duration"]
+    ad_meta = CIRCUIT_PIRELLI_AND_SPRINT["Yas Marina Circuit"]
     tracks["Yas Marina Circuit"] = {
         "circuit": "Yas Marina Circuit",
         "event_name": "Abu Dhabi Grand Prix",
         "country": "United Arab Emirates",
         "round_number_2026": 23,
         "total_laps": 58,
+        "sprint_laps": int(ad_meta["sprint_laps"]),
+        "pirelli_allocation": {"HARD": ad_meta["HARD"], "MEDIUM": ad_meta["MEDIUM"], "SOFT": ad_meta["SOFT"]},
         "base_race_lap_s": round(float(c25_ad_r.median()) + 1.5, 3) if len(c25_ad_r) > 20 else 89.5,
         "base_quali_lap_s": round(float(c25_ad_q.quantile(0.25)) + 1.5, 3) if len(c25_ad_q) > 10 else 84.5,
         "pit_loss_green_s": 21.8,
-        "tire_deg_multiplier": 1.05,
+        "tire_deg_multiplier": float(alloc_priors.get("C3-C4-C5", 0.95)) if use_c1_c5 else 1.05,
         "overtake_difficulty_logit": 0.1,
         "sc_rate_multiplier": 0.9,
         "track_limits_multiplier": 1.0,
+        "race_track_limits_multiplier": 1.0,
         "typical_track_temp_c": 31.0,
         "calibration_source": "anchored_2025_circuit_plus_2026_era_shift",
     }
@@ -1022,9 +1202,14 @@ def assemble_full_params(
         {"team": tm, "driver_code": dc, "driver_number": dn, "full_name": fn}
         for tm, dc, dn, fn in PRIMARY_2026_SEATS_ORDER
     ]
+    reserve_list = [
+        {"team": tm, "driver_code": dc, "driver_number": dn, "full_name": fn}
+        for tm, dc, dn, fn in RESERVE_2026_DRIVERS
+    ]
 
     bundle = {
         "metadata": {
+            "version": "1.1.0",
             "season": 2026,
             "era": "2026_active_aero_override",
             "data_cutoff_utc": "2026-12-05T00:00:00+00:00",
@@ -1032,30 +1217,36 @@ def assemble_full_params(
             "train_max_round_2026": int(train_max_round),
             "prior_2025_weight": float(prior_weight),
             "prior_2025_scope": "teammate_relative_driver_priors_only_no_2025_team_pace_or_DRS" if prior_weight > 0 else "none_2026_only",
-            "roster_note": "Official 2026 11-team, 22-seat grid (primary seats). Mid-season Haas stand-in Rafael Camara (CAM, Rounds 20-22 for Ocon) is also parameterized in driver tables.",
-            "sprint_qualifying_supported": False,
+            "recency_decay_half_life_rounds": decay_half_life,
+            "c1_c5_mapping_enabled": bool(use_c1_c5),
+            "roster_note": "Official 2026 11-team, 22-seat grid plus native mid-season reserve/substitute drivers (CAM, HIR, TSU).",
+            "sprint_qualifying_supported": True,
+            "sprint_race_supported": True,
+            "race_red_flags_supported": True,
         },
         "component_provenance": {
-            "race_team_driver_pace": "fitted",
+            "race_team_driver_pace": "fitted_recency_weighted" if decay_half_life else "fitted",
             "race_fuel_and_track_temp": "fitted",
-            "tire_compound_warmup_and_degradation": "fitted_with_monotone_physics_constraints",
+            "tire_compound_warmup_and_degradation": "fitted_c1_c5_with_monotone_physics_constraints",
             "tire_cliff_and_pace_mode_tradeoff": "calibrated_heuristic",
             "dirty_air_wake_penalty_2026": "fitted_2026_only_no_drs",
+            "blue_flag_lapped_traffic": "calibrated_heuristic",
             "wet_weather_and_tire_mismatch": "fitted_dry_wet_delta_plus_heuristic_mismatch",
-            "lap1_starts": "fitted",
+            "lap1_and_red_flag_standing_starts": "fitted",
             "overtaking_and_defending_2026": "fitted_2026_only_no_drs",
-            "mistakes_retirements_sc_vsc": "fitted",
-            "pit_loss_green": "fitted",
+            "mistakes_retirements_sc_vsc_red_flags": "fitted_2026_race_control",
+            "steward_track_limits_and_time_penalties": "fitted_2026_race_control_plus_fia_rules",
+            "pit_loss_green_and_double_stack": "fitted_green_loss_plus_calibrated_double_stack_queue",
+            "team_order_swaps": "rules_and_calibrated_heuristic",
             "sc_vsc_pit_discounts_and_bunching": "calibrated_heuristic",
             "ai_pit_timing_and_compound_learned": "fitted",
-            "ai_strategy_rules_baseline": "rules_based",
-            "qualifying_one_lap_pace_evolution_traffic": "fitted_on_actual_qualifying_data",
-            "qualifying_invalidation_track_limits": "fitted",
-            "qualifying_ai_run_timing": "fitted_targets_plus_rules_based_clock_logic",
-            "fia_2026_qualifying_eliminations_tiebreak_107_penalties": "rules_based",
-            "fia_2026_tire_inventory_q3_soft_return_two_compound_rule": "rules_based",
+            "ai_rules_baseline_strategy": "rules_based",
+            "qualifying_pace_evolution_traffic_invalidation": "fitted_on_qualifying_data",
+            "qualifying_continuous_wet_stints": "calibrated_behavior",
+            "qualifying_and_sprint_format_2026": "rules_based",
         },
-        "roster": roster_list,
+        "roster_2026": roster_list,
+        "reserve_drivers": reserve_list,
         "tracks": tracks,
         "race_pace": race_pace,
         "tires": tires,
@@ -1071,25 +1262,41 @@ def assemble_full_params(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--train-max-round", type=int, default=22)
-    parser.add_argument("--prior-weight", type=float, default=0.0)
-    parser.add_argument("--out", type=str, default="f1sim2026/params/fitted_params_2026.json")
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description="Fit and export f1sim2026 v1.1 parameters.")
+    ap.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    ap.add_argument("--data-2025-dir", type=Path, default=Path("research/data_2025"))
+    ap.add_argument("--train-max-round", type=int, default=22)
+    ap.add_argument("--prior-weight", type=float, default=0.30)
+    ap.add_argument("--decay-half-life", type=float, default=4.0, help="Recency decay half-life in rounds (<=0 disables decay)")
+    ap.add_argument("--no-c1-c5", action="store_true")
+    ap.add_argument("--out", type=Path, default=Path("f1-pitwall-lab/params/fitted_params_2026.json"))
+    args = ap.parse_args()
 
-    rl = pd.read_parquet(DATA_DIR / "race_lap_features.parquet")
-    ql = pd.read_parquet(DATA_DIR / "quali_lap_features.parquet")
-    ev = pd.read_parquet(DATA_DIR / "events.parquet")
+    rl_parts = [pd.read_parquet(args.data_dir / "race_lap_features.parquet")]
+    ql_parts = [pd.read_parquet(args.data_dir / "quali_lap_features.parquet")]
+    ev_parts = [pd.read_parquet(args.data_dir / "events.parquet")]
+    if (args.data_2025_dir / "race_lap_features.parquet").exists():
+        rl_parts.append(pd.read_parquet(args.data_2025_dir / "race_lap_features.parquet"))
+        ql_parts.append(pd.read_parquet(args.data_2025_dir / "quali_lap_features.parquet"))
+        ev_parts.append(pd.read_parquet(args.data_2025_dir / "events.parquet"))
+    rl = pd.concat(rl_parts, ignore_index=True)
+    ql = pd.concat(ql_parts, ignore_index=True)
+    ev = pd.concat(ev_parts, ignore_index=True)
+    rcm_path = args.data_dir / "race_rcm.parquet"
+    race_rcm = pd.read_parquet(rcm_path) if rcm_path.exists() else None
 
-    bundle = assemble_full_params(rl, ql, ev, train_max_round=args.train_max_round, prior_weight=args.prior_weight)
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w") as f:
-        json.dump(bundle, f, indent=2)
-    print(f"Exported parameters to {out_path} (train_max_round={args.train_max_round}, prior_weight={args.prior_weight})")
-    print("  Race train clean laps:", bundle["race_pace"]["train_clean_laps"], "RMSE:", bundle["race_pace"]["train_resid_rmse_s"])
-    print("  Quali train flying laps:", bundle["qualifying"]["train_flying_laps"], "RMSE:", bundle["qualifying"]["train_resid_rmse_s"])
-    print("  Overtake train battles:", bundle["overtaking"]["train_battles_n"], "base rate:", bundle["overtaking"]["train_base_overtake_rate"])
+    hl = args.decay_half_life if args.decay_half_life and args.decay_half_life > 0 else None
+    bundle = assemble_full_params(
+        rl, ql, ev,
+        train_max_round=args.train_max_round,
+        prior_weight=args.prior_weight,
+        decay_half_life=hl,
+        use_c1_c5=not args.no_c1_c5,
+        race_rcm=race_rcm,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+    print(f"Wrote {args.out} (train_max_round={args.train_max_round}, prior_weight={args.prior_weight}, half_life={hl}, c1_c5={not args.no_c1_c5})")
 
 
 if __name__ == "__main__":

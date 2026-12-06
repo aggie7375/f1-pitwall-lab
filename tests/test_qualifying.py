@@ -106,10 +106,23 @@ def test_playable_qualifying_player_send_out_and_tire_choice():
     assert ham_lb["runs_in_segment"] == 0
 
 
-def test_sprint_qualifying_marked_unsupported():
+def test_sprint_qualifying_2026_rules_and_mandatory_compounds():
     q = QualifyingEngine()
-    with pytest.raises(UnsupportedSessionFormatError):
-        q.reset(QualifyingConfig(circuit="Shanghai", session_format="sprint_qualifying"), seed=1)
+    st0 = q.reset(QualifyingConfig(circuit="Shanghai", session_format="sprint_qualifying", player_team="McLaren"), seed=7)
+    assert st0["session_type"] == "SPRINT_QUALIFYING"
+    assert st0["segment"] == "SQ1"
+    assert st0["minutes_remaining_in_segment"] == 12
+    # Mandatory MEDIUM in dry SQ1
+    p_nor = next(d for d in st0["player_drivers"] if d["driver_code"] == "NOR")
+    assert p_nor["mandatory_compound"] == "MEDIUM"
+    assert all(ts["compound"] == "MEDIUM" for ts in p_nor["available_tire_sets"])
+
+    handoff = q.run_auto()
+    assert handoff.session_format == "sprint_qualifying"
+    assert len(handoff.raw_qualifying_classification) == 22
+    assert sum(1 for r in handoff.raw_qualifying_classification if r.eliminated_in == "SQ1") == 6
+    assert sum(1 for r in handoff.raw_qualifying_classification if r.eliminated_in == "SQ2") == 6
+    assert sum(1 for r in handoff.raw_qualifying_classification if r.eliminated_in == "SQ3") == 10
 
 
 def test_qualifying_passes_exact_remaining_tire_sets_into_race():

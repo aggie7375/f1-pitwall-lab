@@ -1,4 +1,4 @@
-"""Pydantic v2 schemas and JSON-contract definitions for f1sim2026."""
+"""Pydantic v2 schemas and JSON-contract definitions for f1sim2026 (v1.1)."""
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -7,11 +7,14 @@ from pydantic import BaseModel, Field
 Compound = Literal["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"]
 DryCompound = Literal["SOFT", "MEDIUM", "HARD"]
 WetnessState = Literal["DRY", "DAMP", "WET"]
-TrackStatus = Literal["GREEN", "VSC", "SC", "RED"]
+TrackStatus = Literal["GREEN", "VSC", "SC", "RED_FLAG", "RED"]
 PaceMode = Literal["CONSERVE", "BALANCED", "PUSH"]
 AIPolicyName = Literal["learned", "rules_baseline"]
 GridMode = Literal["auto_qualifying", "custom", "handoff"]
 PenaltyType = Literal["places", "back_of_grid", "pit_lane"]
+QualiSessionFormat = Literal["grand_prix_qualifying", "sprint_qualifying"]
+RaceSessionFormat = Literal["grand_prix", "sprint_race"]
+QualiRunPlan = Literal["single_push", "double_push", "continuous_wet"]
 
 
 class TireSet(BaseModel):
@@ -43,14 +46,18 @@ class GridPenalty(BaseModel):
 
 
 class QualifyingConfig(BaseModel):
-    """Configuration for a 2026 Grand Prix Qualifying session (Q1/Q2/Q3)."""
-    session_format: Literal["grand_prix_qualifying", "sprint_qualifying"] = "grand_prix_qualifying"
+    """Configuration for a 2026 Grand Prix Qualifying (Q1/Q2/Q3) or Sprint Qualifying (SQ1/SQ2/SQ3) session."""
+    session_format: QualiSessionFormat = "grand_prix_qualifying"
     circuit: str = "Melbourne"
     player_team: str | None = "McLaren"
     weather_schedule: list[WeatherSegment] = Field(
         default_factory=lambda: [WeatherSegment(start_step=0, wetness="DRY", rain_intensity=0.0, track_temp_c=32.0, air_temp_c=23.0)]
     )
     grid_penalties: list[GridPenalty] = Field(default_factory=list)
+    driver_substitutions: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional primary->reserve seat swaps, e.g. {'OCO': 'CAM'} or {'LAW': 'TSU'}",
+    )
     custom_tire_inventories: dict[str, list[TireSet]] | None = None
     roster_override: list[dict[str, Any]] | None = None
     params_path: str | None = None
@@ -60,8 +67,8 @@ class QualifyingConfig(BaseModel):
 class DriverQualiAction(BaseModel):
     """Player action for a single driver on the current qualifying minute tick."""
     send_out: bool = False
-    tire_set_id: str | None = Field(default=None, description="Specific set_id (e.g. 'SOFT_NEW_1') or compound name ('SOFT', 'MEDIUM', 'INTERMEDIATE', 'WET')")
-    run_plan: Literal["single_push", "double_push"] = "single_push"
+    tire_set_id: str | None = Field(default=None, description="Specific set_id or compound name ('SOFT', 'MEDIUM', 'INTERMEDIATE', 'WET')")
+    run_plan: QualiRunPlan = "single_push"
 
 
 class QualifyingPlayerActions(BaseModel):
@@ -78,7 +85,7 @@ class QualifyingClassificationRow(BaseModel):
     driver_code: str
     driver_number: int
     team: str
-    eliminated_in: Literal["Q1", "Q2", "Q3"] | None = None
+    eliminated_in: Literal["Q1", "Q2", "Q3", "SQ1", "SQ2", "SQ3"] | None = None
     q1_best_s: float | None = None
     q2_best_s: float | None = None
     q3_best_s: float | None = None
@@ -104,6 +111,7 @@ class StartingGridSlot(BaseModel):
 class QualifyingToRaceHandoff(BaseModel):
     """Structured output from QualifyingEngine passed directly into RaceEngine."""
     circuit: str
+    session_format: QualiSessionFormat = "grand_prix_qualifying"
     raw_qualifying_classification: list[QualifyingClassificationRow]
     starting_grid: list[StartingGridSlot]
     remaining_tire_inventories: dict[str, list[TireSet]]
@@ -113,7 +121,8 @@ class QualifyingToRaceHandoff(BaseModel):
 
 
 class RaceConfig(BaseModel):
-    """Configuration for a 2026 Grand Prix Race simulation."""
+    """Configuration for a 2026 Grand Prix Race or 100 km Sprint Race simulation."""
+    session_format: RaceSessionFormat = "grand_prix"
     circuit: str = "Melbourne"
     total_laps: int | None = None
     player_team: str | None = "McLaren"
@@ -121,10 +130,14 @@ class RaceConfig(BaseModel):
     grid_mode: GridMode = "auto_qualifying"
     custom_grid: list[str] | None = Field(
         default=None,
-        description="Ordered list of 22 driver_codes P1..P22 when grid_mode='custom'",
+        description="Ordered list of 22 driver_codes P1..P22 (supports native reserve drivers CAM, HIR, TSU) when grid_mode='custom'",
+    )
+    driver_substitutions: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional primary->reserve seat swaps, e.g. {'OCO': 'CAM'}",
     )
     starting_compounds: dict[str, Compound] | None = Field(
-        default=None,
+        default_factory=dict,
         description="Optional starting tire compound override per driver_code",
     )
     custom_tire_inventories: dict[str, list[TireSet]] | None = None
@@ -135,8 +148,16 @@ class RaceConfig(BaseModel):
         default_factory=lambda: [WeatherSegment(start_step=1, wetness="DRY", rain_intensity=0.0, track_temp_c=33.0, air_temp_c=24.0)]
     )
     enable_safety_cars: bool = True
+    enable_red_flags: bool = True
+    red_flag_laps: list[int] = Field(
+        default_factory=list,
+        description="Optional deterministic lap numbers on which to trigger a Race Red Flag + standing restart",
+    )
     enable_retirements: bool = True
     enable_mistakes: bool = True
+    enable_steward_penalties: bool = True
+    enable_blue_flags: bool = True
+    enable_double_stack: bool = True
     roster_override: list[dict[str, Any]] | None = None
     params_path: str | None = None
 
@@ -144,9 +165,12 @@ class RaceConfig(BaseModel):
 class DriverRaceAction(BaseModel):
     """Player strategy decision for one driver on the upcoming lap."""
     pit_this_lap: bool = False
-    next_compound: Compound | None = Field(default=None, description="Compound to fit if pit_this_lap=True (or specific set_id via next_tire_set_id)")
+    next_compound: Compound | None = Field(default=None, description="Compound to fit if pit_this_lap=True")
     next_tire_set_id: str | None = None
+    red_flag_compound: Compound | None = Field(default=None, description="Optional free tire swap compound during a RED_FLAG pause")
     pace_mode: PaceMode = "BALANCED"
+    let_teammate_pass: bool = Field(default=False, description="Team order: yield cleanly to teammate when within 1.8s")
+    hold_position: bool = Field(default=False, description="Team order: do not attempt overtakes on teammate")
 
 
 class RacePlayerActions(BaseModel):
@@ -154,6 +178,10 @@ class RacePlayerActions(BaseModel):
     driver_orders: dict[str, DriverRaceAction] = Field(
         default_factory=dict,
         description="Mapping from driver_code to DriverRaceAction for player-controlled drivers",
+    )
+    swap_teammates: bool = Field(
+        default=False,
+        description="Team order shortcut: instruct the lead player car to yield cleanly to their teammate when within 1.8s",
     )
 
 

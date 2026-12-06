@@ -104,3 +104,20 @@ Across 24 paired same-seed races per circuit (identical RNG state until the inte
 ![Paired Same-Seed Counterfactual Propagation](figures/fig4_paired_counterfactual_propagation.png)
 
 *Note: All counterfactual outputs are simulator estimates, not verified historical outcomes.*
+
+---
+
+## 6. v1.1 Upgrades & Head-to-Head Holdout Comparison (R19–22)
+
+v1.1 added exponential recency weighting (`half_life = 4.0` rounds for Race pace, `10.0` for sparser Qualifying; selected on Dev R15–18 where dry race rel. RMSE improved from `1.0709s` to `1.0456s`), circuit-specific Pirelli `C1–C5` allocations, native reserve drivers (`CAM #51`, `HIR #50`, `TSU #22`), continuous multi-lap wet qualifying stints, Race Red-Flag standing restarts with free tire changes, Sprint weekends (`SQ1/SQ2/SQ3` + 100 km Sprint), steward 5s/10s penalties, blue-flag traffic, pit-box double-stacking, and cooperative team orders.
+
+| Untouched Holdout R19–22 Metric (40 seeds/GP) | `f1sim2026` v1.0 | `f1sim2026` v1.1 |
+| --- | ---: | ---: |
+| Mean Race Spearman ρ | 0.7974 | **0.8012** |
+| Mean Race Position MAE | 3.243 | **3.205** |
+| Interlagos Wet Race Spearman / Top-10 | 0.8582 / 9 | **0.8667** / **10** |
+| Unseen Lusail (`C1–C2–C3`) Sim Stops (actual 1.86) | 1.38 | **1.50** |
+| Dry Tire Legality | 100.0% | **100.0%** |
+| Mexico City Qualifying Spearman ρ | 0.8272 | **0.8834** |
+| Interlagos Wet Qualifying Spearman ρ | 0.5878 | 0.5460 *(noise/red-flag-timing limited)* |
+

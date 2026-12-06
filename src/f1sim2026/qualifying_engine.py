@@ -1,14 +1,11 @@
-"""Playable 2026 Formula 1 Grand Prix Qualifying Engine (Q1 / Q2 / Q3).
+"""Playable 2026 Formula 1 Grand Prix Qualifying (Q1/Q2/Q3) and Sprint Qualifying (SQ1/SQ2/SQ3) Engine (v1.1).
 
-Implements 2026 FIA 22-car Grand Prix Qualifying rules:
-  - Q1: 18 minutes, 22 cars, slowest 6 eliminated (P17-P22), 107% check (dry only)
-  - Q2: 15 minutes, 16 cars, slowest 6 eliminated (P11-P16)
-  - Q3: 13 minutes, 10 cars battle for P1-P10 (extra Q3 Soft set returned afterward)
-  - Chronological tie-breaks (first setter wins identical 0.001s times)
-  - Grid penalties applied separately from raw qualifying classification
-  - Exports QualifyingToRaceHandoff (grid + exact remaining tire sets) for RaceEngine
-
-Sprint Qualifying is intentionally kept separate and marked unsupported.
+Supports:
+  - 2026 Grand Prix Qualifying: Q1 (18m, 6 out), Q2 (15m, 6 out), Q3 (13m, 10 shootout, Q3 soft return)
+  - 2026 Sprint Qualifying: SQ1 (12m, 6 out, fresh MEDIUM), SQ2 (10m, 6 out, fresh MEDIUM), SQ3 (8m, 10 shootout, SOFT)
+  - Continuous multi-lap wet qualifying stints ('continuous_wet') under DAMP/WET conditions
+  - Native 2026 reserve driver seat substitutions (CAM, HIR, TSU)
+  - Chronological 0.001s tie-breaks, 107% check, separate grid penalties, and tire handoff to RaceEngine
 """
 from __future__ import annotations
 
@@ -22,13 +19,17 @@ from f1sim2026.ai_strategy import decide_quali_ai_action
 from f1sim2026.models import SimulationParams
 from f1sim2026.rules import (
     QUALI_RULES_2026,
+    SPRINT_RULES_2026,
     UnsupportedSessionFormatError,
     apply_grid_penalties,
     apply_q3_soft_return_rule,
     check_107_percent_rule,
     default_pre_qualifying_inventory,
+    default_sprint_qualifying_inventory,
     rank_segment_entries,
+    resolve_roster_with_substitutions,
     select_tire_set_from_inventory,
+    sprint_mandatory_dry_compound,
 )
 from f1sim2026.schemas import (
     DriverQualiAction,
@@ -43,7 +44,6 @@ from f1sim2026.schemas import (
 _PKG_PARAMS_PATH = Path(__file__).resolve().parent / "data" / "fitted_params_2026.json"
 _REPO_PARAMS_PATH = Path(__file__).resolve().parents[2] / "params" / "fitted_params_2026.json"
 DEFAULT_PARAMS_PATH = _PKG_PARAMS_PATH if _PKG_PARAMS_PATH.exists() else _REPO_PARAMS_PATH
-SEGMENTS_ORDER = ("Q1", "Q2", "Q3")
 
 
 def _weather_at_minute(schedule: list[WeatherSegment], minute: int) -> WeatherSegment:
@@ -65,7 +65,7 @@ def _rain_coming_soon(schedule: list[WeatherSegment], minute: int, horizon_min: 
 
 
 class QualifyingEngine:
-    """Standalone, deterministic, playable 2026 Grand Prix Qualifying simulator."""
+    """Standalone, deterministic, playable 2026 Grand Prix & Sprint Qualifying simulator."""
 
     def __init__(self, params_path: str | Path | None = None):
         self._default_params_path = Path(params_path) if params_path else DEFAULT_PARAMS_PATH
@@ -75,13 +75,19 @@ class QualifyingEngine:
         self.seed: int = 42
         self._state: dict[str, Any] = {}
 
+    def _seg_rules(self) -> dict[str, Any]:
+        assert self.config is not None
+        return SPRINT_RULES_2026["segments"] if self.config.session_format == "sprint_qualifying" else QUALI_RULES_2026["segments"]
+
+    def _seg_names(self) -> tuple[str, str, str]:
+        assert self.config is not None
+        return ("SQ1", "SQ2", "SQ3") if self.config.session_format == "sprint_qualifying" else ("Q1", "Q2", "Q3")
+
     def reset(self, config: dict[str, Any] | QualifyingConfig | None = None, seed: int = 42) -> dict[str, Any]:
-        """Initialize a new 2026 Grand Prix Qualifying session."""
+        """Initialize a new 2026 Grand Prix Qualifying or Sprint Qualifying session."""
         cfg = QualifyingConfig.model_validate(config or {})
-        if cfg.session_format == "sprint_qualifying":
-            raise UnsupportedSessionFormatError(
-                "Sprint Qualifying is kept separate from Grand Prix Qualifying and is unsupported in f1sim2026."
-            )
+        if cfg.session_format not in ("grand_prix_qualifying", "sprint_qualifying"):
+            raise UnsupportedSessionFormatError(f"Unsupported qualifying format: {cfg.session_format}")
 
         p_path = Path(cfg.params_path) if cfg.params_path else self._default_params_path
         self.params = SimulationParams.from_json(p_path)
@@ -89,12 +95,21 @@ class QualifyingEngine:
         self.seed = int(seed)
         self.rng = np.random.default_rng(self.seed)
 
-        roster = cfg.roster_override if cfg.roster_override else self.params.roster
+        is_sprint = cfg.session_format == "sprint_qualifying"
+        base_roster = cfg.roster_override if cfg.roster_override else self.params.roster
+        roster = resolve_roster_with_substitutions(
+            base_roster,
+            reserve_drivers=self.params.reserve_drivers,
+            substitutions=cfg.driver_substitutions,
+        )
+
         drivers: dict[str, dict[str, Any]] = {}
         for entry in roster:
             code = str(entry["driver_code"])
             if cfg.custom_tire_inventories and code in cfg.custom_tire_inventories:
                 inv = deepcopy(cfg.custom_tire_inventories[code])
+            elif is_sprint:
+                inv = default_sprint_qualifying_inventory(code)
             else:
                 inv = default_pre_qualifying_inventory(code)
             drivers[code] = {
@@ -123,18 +138,21 @@ class QualifyingEngine:
                 "run_plan": "single_push",
                 "run_phase_step": 0,
                 "run_total_steps": 0,
+                "wet_stint_bias_s": 0.0,
                 "last_lap_s": None,
                 "last_lap_deleted": False,
                 "inventory": inv,
                 "prior_seg_rank": 99,
             }
 
+        s1, _, _ = self._seg_names()
         w0 = _weather_at_minute(cfg.weather_schedule, 0)
         self._state = {
+            "session_format": cfg.session_format,
             "circuit": cfg.circuit,
-            "segment": "Q1",
+            "segment": s1,
             "minute_in_segment": 0,
-            "segment_duration_min": int(QUALI_RULES_2026["segments"]["Q1"]["duration_min"]),
+            "segment_duration_min": int(self._seg_rules()[s1]["duration_min"]),
             "elapsed_session_min": 0,
             "finished": False,
             "red_flags_count": 0,
@@ -170,27 +188,65 @@ class QualifyingEngine:
         if order.get(wetness, 0) > order.get(self._state["peak_wetness"], 0):
             self._state["peak_wetness"] = wetness
 
-    def _release_driver(self, d: dict[str, Any], action: DriverQualiAction, seg: str, events: list[dict[str, Any]]) -> None:
-        allow_q3 = seg == "Q3"
-        req = action.tire_set_id or "SOFT"
-        ts = select_tire_set_from_inventory(d["inventory"], req, allow_q3_reserved=allow_q3, prefer_fresh=True)
-        if ts is None:
-            # Fallback to any available dry/wet tire if requested set unavailable
-            for c in ("SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"):
-                ts = select_tire_set_from_inventory(d["inventory"], c, allow_q3_reserved=allow_q3, prefer_fresh=True)
-                if ts is not None:
-                    break
+    def _release_driver(
+        self,
+        d: dict[str, Any],
+        action: DriverQualiAction,
+        seg: str,
+        wetness: str,
+        events: list[dict[str, Any]],
+    ) -> None:
+        assert self.config is not None and self.rng is not None
+        seg_norm = seg.replace("SQ", "Q")
+        allow_q3 = seg_norm == "Q3"
+        is_sprint = self.config.session_format == "sprint_qualifying"
+
+        # Enforce 2026 Sprint Qualifying mandatory dry compound rule (M in SQ1/SQ2, S in SQ3)
+        mand = sprint_mandatory_dry_compound(seg, wetness) if is_sprint else None
+        req = action.tire_set_id or mand or "SOFT"
+        if mand is not None:
+            # Verify requested set/compound complies with mandatory dry compound
+            ts_try = select_tire_set_from_inventory(d["inventory"], req, allow_q3_reserved=True, prefer_fresh=True)
+            if ts_try is None or ts_try.compound != mand:
+                ts = select_tire_set_from_inventory(d["inventory"], mand, allow_q3_reserved=True, prefer_fresh=True)
+            else:
+                ts = ts_try
+        else:
+            ts = select_tire_set_from_inventory(d["inventory"], req, allow_q3_reserved=allow_q3, prefer_fresh=True)
+            if ts is None:
+                for c in ("SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"):
+                    ts = select_tire_set_from_inventory(d["inventory"], c, allow_q3_reserved=allow_q3, prefer_fresh=True)
+                    if ts is not None:
+                        break
         if ts is None:
             return
+
+        # Determine run plan & duration (continuous multi-lap wet stints vs dry single/double push)
+        plan = action.run_plan
+        if wetness in ("DAMP", "WET") and plan == "single_push" and ts.compound in ("INTERMEDIATE", "WET"):
+            plan = "continuous_wet"
+
+        min_left = max(2, int(self._state["segment_duration_min"]) - int(self._state["minute_in_segment"]))
+        if plan == "continuous_wet":
+            # Out-lap + 3..5 consecutive timed flying laps + in-lap (clamped to remaining clock)
+            desired_push = int(self.rng.integers(3, 6))
+            total_steps = max(3, min(desired_push + 2, min_left + 1))
+        elif plan == "double_push":
+            total_steps = 5
+        else:
+            total_steps = 3
+
         ts.in_use = True
         d["on_track"] = True
         d["active_tire_set_id"] = ts.set_id
-        d["run_plan"] = action.run_plan
-        d["run_phase_step"] = 0  # 0=out-lap, 1=push1, 2=in-lap (or cool), 3=push2, 4=in-lap
-        d["run_total_steps"] = 3 if action.run_plan == "single_push" else 5
+        d["run_plan"] = plan
+        d["run_phase_step"] = 0
+        d["run_total_steps"] = total_steps
+        # Small persistent stint-level wet-grip bias so multi-lap wet stints evolve smoothly
+        d["wet_stint_bias_s"] = float(self.rng.normal(0.0, 0.22)) if plan == "continuous_wet" else 0.0
         d["left_pit_in_seg"] = True
         d["runs_in_segment"] += 1
-        d[f"runs_{seg.lower()}"] += 1
+        d[f"runs_{seg_norm.lower()}"] += 1
         events.append({
             "type": "LEAVE_GARAGE",
             "segment": seg,
@@ -199,7 +255,8 @@ class QualifyingEngine:
             "tire_set_id": ts.set_id,
             "compound": ts.compound,
             "fresh": ts.fresh,
-            "run_plan": action.run_plan,
+            "run_plan": plan,
+            "planned_steps": total_steps,
         })
 
     def _return_driver_to_garage(self, d: dict[str, Any], extra_age_laps: int = 1) -> None:
@@ -215,6 +272,7 @@ class QualifyingEngine:
         d["active_tire_set_id"] = None
         d["run_phase_step"] = 0
         d["run_total_steps"] = 0
+        d["wet_stint_bias_s"] = 0.0
 
     def _step_one_minute(self, player_orders: dict[str, DriverQualiAction]) -> list[dict[str, Any]]:
         assert self.params is not None and self.config is not None and self.rng is not None
@@ -223,20 +281,20 @@ class QualifyingEngine:
             return []
 
         seg = st["segment"]
+        seg_norm = seg.replace("SQ", "Q")
         min_in_seg = st["minute_in_segment"]
         seg_dur = st["segment_duration_min"]
         elapsed_total = st["elapsed_session_min"]
         w = _weather_at_minute(self.config.weather_schedule, elapsed_total)
         self._update_peak_wetness(w.wetness)
-        if seg == "Q1" and w.wetness != "DRY":
+        if seg_norm == "Q1" and w.wetness != "DRY":
             st["q1_wet_declared"] = True
 
         events: list[dict[str, Any]] = []
 
-        # Live cut-line reference for AI tactical decisions
         rankings = self._current_segment_rankings()
         rank_map = {r["driver_code"]: i + 1 for i, r in enumerate(rankings)}
-        cutoff_idx = 15 if seg == "Q1" else (9 if seg == "Q2" else 0)
+        cutoff_idx = 15 if seg_norm == "Q1" else (9 if seg_norm == "Q2" else 0)
         cutoff_time = rankings[cutoff_idx]["best_time_s"] if len(rankings) > cutoff_idx else None
 
         seg_context = {
@@ -248,7 +306,7 @@ class QualifyingEngine:
             "rain_coming_soon": _rain_coming_soon(self.config.weather_schedule, elapsed_total),
         }
 
-        # 1. Release decisions (garage -> track)
+        # 1. Release decisions
         for code in self._active_codes():
             d = st["drivers"][code]
             if d["on_track"]:
@@ -257,10 +315,8 @@ class QualifyingEngine:
             if is_player and code in player_orders:
                 act = player_orders[code]
             elif is_player and player_orders:
-                # Player supplied explicit dict for their team; omitted player car stays in garage
                 act = DriverQualiAction(send_out=False)
             else:
-                # AI decision (also used if player passes empty orders in auto mode)
                 d_view = {
                     "on_track": d["on_track"],
                     "eliminated": d["eliminated"],
@@ -272,27 +328,25 @@ class QualifyingEngine:
                 }
                 act = decide_quali_ai_action(self.params, d_view, seg_context, self.rng)
             if act.send_out:
-                self._release_driver(d, act, seg, events)
+                self._release_driver(d, act, seg, w.wetness, events)
 
-        # 2. Count concurrent cars on track for traffic modeling
         on_track_codes = [c for c in self._active_codes() if st["drivers"][c]["on_track"]]
         n_on_track = len(on_track_codes)
 
-        # Check low-probability red flag (aborting current flying laps)
+        # Red-flag interruption check
         rf_prob = float(self.params.qualifying.get("red_flag_prob_per_min", 0.0045))
         if w.wetness != "DRY":
             rf_prob *= 2.2
         if n_on_track >= 5 and min_in_seg >= 2 and self.rng.random() < rf_prob:
             st["red_flags_count"] += 1
             for c in on_track_codes:
-                self._return_driver_to_garage(st["drivers"][c], extra_age_laps=1)
+                self._return_driver_to_garage(st["drivers"][c], extra_age_laps=max(1, st["drivers"][c]["run_phase_step"]))
             events.append({
                 "type": "RED_FLAG",
                 "segment": seg,
                 "minute": min_in_seg,
                 "cars_returned": len(on_track_codes),
             })
-            # Clock stops during red flag; advance elapsed_session_min by 2 (track pause) without losing segment clock
             st["elapsed_session_min"] += 2
             return events
 
@@ -300,11 +354,19 @@ class QualifyingEngine:
         for idx_c, code in enumerate(on_track_codes):
             d = st["drivers"][code]
             step_i = d["run_phase_step"]
-            is_flying = (step_i == 1) or (d["run_plan"] == "double_push" and step_i == 3)
+            if d["run_plan"] == "continuous_wet":
+                # Continuous multi-lap wet stint: every lap from step 1 up to (total_steps - 2) is a timed push lap!
+                is_flying = 1 <= step_i <= max(1, d["run_total_steps"] - 2)
+            elif d["run_plan"] == "double_push":
+                is_flying = step_i in (1, 3)
+            else:
+                is_flying = step_i == 1
+
             if is_flying:
                 ts_obj = next((t for t in d["inventory"] if t.set_id == d["active_tire_set_id"]), None)
                 comp = ts_obj.compound if ts_obj else "SOFT"
-                is_fresh = (ts_obj.fresh if ts_obj else True) and (step_i == 1)
+                # On continuous wet stints, consecutive laps warm up Intermediates/Wets cleanly instead of penalizing like scrubbed dry softs
+                is_fresh = (ts_obj.fresh if ts_obj else True) and (step_i == 1 or d["run_plan"] == "continuous_wet")
                 age_now = (ts_obj.age_laps if ts_obj else 0) + step_i
 
                 mu = self.params.expected_quali_lap_time(
@@ -321,18 +383,23 @@ class QualifyingEngine:
                     rain_intensity=w.rain_intensity,
                     track_temp_c=w.track_temp_c,
                 )
+                # Consecutive wet laps warm tires into optimal window (~0.18s faster on push laps 2-3 before slight thermal fade)
+                if d["run_plan"] == "continuous_wet":
+                    wet_warmup_gain = -0.18 * min(step_i - 1, 2) + 0.04 * max(0, step_i - 3)
+                    mu += wet_warmup_gain + d["wet_stint_bias_s"]
+
                 base_sigma = float(self.params.qualifying.get("lap_noise_sigma_s", 0.24))
                 drv_sigma_ratio = self.params.driver_consistency_sigma(code) / max(
                     float(self.params.race_pace.get("global_lap_sigma_s", 0.42)), 0.1
                 )
                 sigma = base_sigma * float(np.clip(drv_sigma_ratio, 0.75, 1.35))
                 if w.wetness != "DRY":
-                    sigma *= 1.65
+                    # Lower per-lap white noise inside a continuous wet stint (since stint bias captures track/spray uncertainty)
+                    sigma *= 1.15 if d["run_plan"] == "continuous_wet" else 1.65
 
                 lap_s = round(float(mu + self.rng.normal(0.0, sigma)), 3)
                 lap_ts = float(elapsed_total) + 0.01 * idx_c + float(self.rng.uniform(0.0, 0.008))
 
-                # Track limits / invalidation check
                 p_inv = self.params.quali_invalidation_probability(self.config.circuit, code, w.wetness, seg)
                 invalidated = bool(self.rng.random() < p_inv)
                 d["last_lap_s"] = lap_s
@@ -353,8 +420,8 @@ class QualifyingEngine:
                     if improved:
                         d["seg_best_s"] = lap_s
                         d["seg_best_ts"] = lap_ts
-                        d[f"{seg.lower()}_best_s"] = lap_s
-                        d[f"{seg.lower()}_best_ts"] = lap_ts
+                        d[f"{seg_norm.lower()}_best_s"] = lap_s
+                        d[f"{seg_norm.lower()}_best_ts"] = lap_ts
                     events.append({
                         "type": "FLYING_LAP",
                         "segment": seg,
@@ -363,6 +430,7 @@ class QualifyingEngine:
                         "lap_time_s": lap_s,
                         "compound": comp,
                         "improved": improved,
+                        "run_plan": d["run_plan"],
                         "concurrent_cars": max(0, n_on_track - 1),
                     })
 
@@ -370,22 +438,19 @@ class QualifyingEngine:
             if d["run_phase_step"] >= d["run_total_steps"]:
                 self._return_driver_to_garage(d, extra_age_laps=d["run_total_steps"])
 
-        # Advance clock
         st["minute_in_segment"] += 1
         st["elapsed_session_min"] += 1
 
-        # 4. Segment completion & eliminations
+        # 4. Segment completion & chequered flag lap
         if st["minute_in_segment"] >= seg_dur:
-            # Any car already out on track finishes its current flying lap (chequered flag rule!)
             for idx_c, code in enumerate(self._active_codes()):
                 d = st["drivers"][code]
                 if d["on_track"]:
-                    if d["run_phase_step"] <= 1:
-                        # Started out-lap before chequered flag -> completes flying lap!
+                    if d["run_phase_step"] <= 1 or d["run_plan"] == "continuous_wet":
                         ts_obj = next((t for t in d["inventory"] if t.set_id == d["active_tire_set_id"]), None)
                         comp = ts_obj.compound if ts_obj else "SOFT"
-                        is_fresh = ts_obj.fresh if ts_obj else True
-                        age_now = (ts_obj.age_laps if ts_obj else 0) + 1
+                        is_fresh = (ts_obj.fresh if ts_obj else True) or d["run_plan"] == "continuous_wet"
+                        age_now = (ts_obj.age_laps if ts_obj else 0) + max(1, d["run_phase_step"])
                         mu = self.params.expected_quali_lap_time(
                             circuit=self.config.circuit, team=d["team"], driver_code=code,
                             compound=comp, is_fresh=is_fresh, tyre_age=age_now, segment=seg,
@@ -393,7 +458,9 @@ class QualifyingEngine:
                             concurrent_cars=max(0, n_on_track - 1),
                             wetness=w.wetness, rain_intensity=w.rain_intensity, track_temp_c=w.track_temp_c,
                         )
-                        sigma = float(self.params.qualifying.get("lap_noise_sigma_s", 0.24)) * (1.65 if w.wetness != "DRY" else 1.0)
+                        if d["run_plan"] == "continuous_wet":
+                            mu += d["wet_stint_bias_s"] - 0.25
+                        sigma = float(self.params.qualifying.get("lap_noise_sigma_s", 0.24)) * (1.15 if d["run_plan"] == "continuous_wet" else (1.65 if w.wetness != "DRY" else 1.0))
                         lap_s = round(float(mu + self.rng.normal(0.0, sigma)), 3)
                         lap_ts = float(st["elapsed_session_min"]) + 0.01 * idx_c
                         if self.rng.random() < self.params.quali_invalidation_probability(self.config.circuit, code, w.wetness, seg):
@@ -403,10 +470,10 @@ class QualifyingEngine:
                             if d["seg_best_s"] is None or lap_s < d["seg_best_s"]:
                                 d["seg_best_s"] = lap_s
                                 d["seg_best_ts"] = lap_ts
-                                d[f"{seg.lower()}_best_s"] = lap_s
-                                d[f"{seg.lower()}_best_ts"] = lap_ts
+                                d[f"{seg_norm.lower()}_best_s"] = lap_s
+                                d[f"{seg_norm.lower()}_best_ts"] = lap_ts
                             events.append({"type": "FLYING_LAP_CHEQUERED", "segment": seg, "minute": seg_dur, "driver_code": code, "lap_time_s": lap_s, "compound": comp})
-                    self._return_driver_to_garage(d, extra_age_laps=max(2, d["run_total_steps"]))
+                    self._return_driver_to_garage(d, extra_age_laps=max(2, d["run_phase_step"]))
 
             self._close_segment(events)
 
@@ -416,10 +483,13 @@ class QualifyingEngine:
         assert self.config is not None
         st = self._state
         seg = st["segment"]
+        s1, s2, s3 = self._seg_names()
+        seg_rules = self._seg_rules()
         ranked = self._current_segment_rankings()
-        elim_count = int(QUALI_RULES_2026["segments"][seg]["eliminated"])
+        elim_count = int(seg_rules[seg]["eliminated"])
+        is_sprint = self.config.session_format == "sprint_qualifying"
 
-        if seg in ("Q1", "Q2"):
+        if seg in (s1, s2):
             n_adv = max(0, len(ranked) - elim_count)
             advancing = ranked[:n_adv]
             eliminated = ranked[n_adv:]
@@ -438,12 +508,11 @@ class QualifyingEngine:
                 "cutoff_time_s": advancing[-1]["best_time_s"] if advancing else None,
             })
 
-            # Transition to next segment (reset segment lap times per FIA rules)
-            next_seg = "Q2" if seg == "Q1" else "Q3"
+            next_seg = s2 if seg == s1 else s3
             st["segment"] = next_seg
             st["minute_in_segment"] = 0
-            st["segment_duration_min"] = int(QUALI_RULES_2026["segments"][next_seg]["duration_min"])
-            st["elapsed_session_min"] += 7  # 7-minute break between segments in 2026
+            st["segment_duration_min"] = int(seg_rules[next_seg]["duration_min"])
+            st["elapsed_session_min"] += 5 if is_sprint else 7
             for c in self._active_codes():
                 d = st["drivers"][c]
                 d["seg_best_s"] = None
@@ -451,28 +520,24 @@ class QualifyingEngine:
                 d["left_pit_in_seg"] = False
                 d["runs_in_segment"] = 0
         else:
-            # Finalize Q3 & full qualifying classification + grid penalties + tire handoff!
             for idx, r in enumerate(ranked, start=1):
                 st["drivers"][r["driver_code"]]["prior_seg_rank"] = idx
-                st["drivers"][r["driver_code"]]["eliminated_in"] = "Q3"
+                st["drivers"][r["driver_code"]]["eliminated_in"] = s3
 
             q3_drivers = {r["driver_code"] for r in ranked}
-            # 107% check on Q1 times
             q1_times = {c: d["q1_best_s"] for c, d in st["drivers"].items()}
             rule_107 = check_107_percent_rule(q1_times, track_declared_wet=bool(st["q1_wet_declared"]))
 
-            # Assemble P1..P22 raw qualifying classification
-            # Q3 cars (1..10), then Q2 eliminated (11..16), then Q1 eliminated (17..22)
             ordered_drivers = sorted(
                 st["drivers"].values(),
                 key=lambda d: (
-                    0 if d["eliminated_in"] == "Q3" else (1 if d["eliminated_in"] == "Q2" else 2),
+                    0 if d["eliminated_in"] == s3 else (1 if d["eliminated_in"] == s2 else 2),
                     d["prior_seg_rank"],
                 ),
             )
             raw_cls: list[QualifyingClassificationRow] = []
             for pos, d in enumerate(ordered_drivers, start=1):
-                seg_key = (d["eliminated_in"] or "Q1").lower()
+                seg_key = (d["eliminated_in"] or s1).replace("SQ", "Q").lower()
                 raw_cls.append(
                     QualifyingClassificationRow(
                         position=pos,
@@ -492,18 +557,22 @@ class QualifyingEngine:
                     )
                 )
 
-            # Apply Q3 Soft return rule to remaining tire inventories
             raw_invs = {c: d["inventory"] for c, d in st["drivers"].items()}
-            post_quali_invs = apply_q3_soft_return_rule(raw_invs, q3_drivers=q3_drivers)
+            if is_sprint:
+                post_quali_invs = deepcopy(raw_invs)
+                for inv in post_quali_invs.values():
+                    for ts in inv:
+                        ts.in_use = False
+            else:
+                post_quali_invs = apply_q3_soft_return_rule(raw_invs, q3_drivers=q3_drivers)
             for c, inv in post_quali_invs.items():
                 st["drivers"][c]["inventory"] = inv
 
-            # Apply grid penalties SEPARATELY from raw qualifying classification
             starting_grid = apply_grid_penalties(raw_cls, self.config.grid_penalties)
-
             pole_time = raw_cls[0].q3_best_s if raw_cls and raw_cls[0].q3_best_s is not None else None
             handoff = QualifyingToRaceHandoff(
                 circuit=self.config.circuit,
+                session_format=self.config.session_format,
                 raw_qualifying_classification=raw_cls,
                 starting_grid=starting_grid,
                 remaining_tire_inventories=post_quali_invs,
@@ -519,6 +588,7 @@ class QualifyingEngine:
             st["handoff"] = handoff.model_dump()
             events.append({
                 "type": "QUALIFYING_COMPLETE",
+                "session_format": self.config.session_format,
                 "pole_sitter": raw_cls[0].driver_code if raw_cls else None,
                 "pole_time_s": pole_time,
                 "grid_p1": starting_grid[0].driver_code if starting_grid else None,
@@ -533,7 +603,6 @@ class QualifyingEngine:
         for i in range(actions.advance_minutes):
             if self._state["finished"]:
                 break
-            # Apply player release orders on the first tick of multi-minute advance
             orders = actions.driver_orders if i == 0 else {}
             ev = self._step_one_minute(orders)
             all_events.extend(ev)
@@ -541,10 +610,9 @@ class QualifyingEngine:
         return self.get_state()
 
     def run_auto(self) -> QualifyingToRaceHandoff:
-        """Run Q1/Q2/Q3 to completion using AI policies for all teams and return the race handoff."""
+        """Run Q1/Q2/Q3 (or SQ1/SQ2/SQ3) to completion using AI policies and return the race handoff."""
         if self.config is None:
             raise RuntimeError("Call reset(config, seed) before run_auto().")
-        # Temporarily let AI handle all teams if player_team was set
         orig_player = self.config.player_team
         self.config.player_team = None
         try:
@@ -562,10 +630,10 @@ class QualifyingEngine:
         return QualifyingToRaceHandoff.model_validate(self._state["handoff"])
 
     def get_state(self) -> dict[str, Any]:
-        """Return a complete, JSON-serializable view of the current Qualifying state."""
         if self.config is None:
             raise RuntimeError("Call reset(config, seed) first.")
         st = self._state
+        s1, s2, s3 = self._seg_names()
         w = _weather_at_minute(self.config.weather_schedule, st["elapsed_session_min"])
         ranked = self._current_segment_rankings() if not st["finished"] else []
         leaderboard = []
@@ -579,18 +647,19 @@ class QualifyingEngine:
                 "runs_in_segment": d["runs_in_segment"],
                 "on_track": d["on_track"],
                 "invalidated_laps": d["invalidated_laps"],
-                "in_elimination_zone": (st["segment"] == "Q1" and pos > 16) or (st["segment"] == "Q2" and pos > 10),
+                "in_elimination_zone": (st["segment"] == s1 and pos > 16) or (st["segment"] == s2 and pos > 10),
             })
 
         player_drivers = []
         if self.config.player_team and not st["finished"]:
-            allow_q3 = st["segment"] == "Q3"
+            allow_q3 = st["segment"] == s3
+            mand = sprint_mandatory_dry_compound(st["segment"], w.wetness) if self.config.session_format == "sprint_qualifying" else None
             for code, d in st["drivers"].items():
                 if d["team"] == self.config.player_team:
                     avail_sets = [
                         {"set_id": ts.set_id, "compound": ts.compound, "fresh": ts.fresh, "age_laps": ts.age_laps, "q3_reserved": ts.q3_reserved}
                         for ts in d["inventory"]
-                        if not ts.returned and not ts.in_use and (allow_q3 or not ts.q3_reserved)
+                        if not ts.returned and not ts.in_use and (allow_q3 or not ts.q3_reserved) and (mand is None or ts.compound == mand)
                     ]
                     player_drivers.append({
                         "driver_code": code,
@@ -598,12 +667,14 @@ class QualifyingEngine:
                         "on_track": d["on_track"],
                         "best_time_s": d["seg_best_s"],
                         "runs_in_segment": d["runs_in_segment"],
+                        "mandatory_compound": mand,
                         "can_send_out": (not d["eliminated"]) and (not d["on_track"]) and (st["segment_duration_min"] - st["minute_in_segment"] >= 2) and len(avail_sets) > 0,
                         "available_tire_sets": avail_sets,
                     })
 
         return {
-            "session_type": "GRAND_PRIX_QUALIFYING",
+            "session_type": "SPRINT_QUALIFYING" if self.config.session_format == "sprint_qualifying" else "GRAND_PRIX_QUALIFYING",
+            "session_format": self.config.session_format,
             "circuit": st["circuit"],
             "seed": self.seed,
             "segment": st["segment"],
@@ -619,41 +690,31 @@ class QualifyingEngine:
             "events_last_step": st["events_last_step"],
             "raw_qualifying_classification": st["raw_qualifying_classification"],
             "starting_grid": st["starting_grid"],
-            "handoff": st["handoff"],
         }
 
     def save_state(self) -> dict[str, Any]:
-        """Serialize full deterministic engine state + RNG state for branching."""
         if self.config is None or self.rng is None:
-            raise RuntimeError("Engine not initialized.")
-        drivers_ser = {}
-        for c, d in self._state["drivers"].items():
-            d_copy = deepcopy({k: v for k, v in d.items() if k != "inventory"})
-            d_copy["inventory"] = [ts.model_dump() for ts in d["inventory"]]
-            drivers_ser[c] = d_copy
-        st_copy = deepcopy({k: v for k, v in self._state.items() if k != "drivers"})
-        st_copy["drivers"] = drivers_ser
+            raise RuntimeError("Call reset(config, seed) before save_state().")
+        st_copy = deepcopy(self._state)
+        for d in st_copy["drivers"].values():
+            d["inventory"] = [ts.model_dump() for ts in d["inventory"]]
         return {
             "engine": "QualifyingEngine",
             "seed": self.seed,
+            "params_path": str(self.config.params_path or self._default_params_path),
             "config": self.config.model_dump(),
-            "params_path": str(self._default_params_path),
             "rng_state": deepcopy(self.rng.bit_generator.state),
             "state": st_copy,
         }
 
     def load_state(self, snapshot: dict[str, Any]) -> dict[str, Any]:
-        """Restore exact deterministic state from save_state() to branch simulations."""
-        cfg = QualifyingConfig.model_validate(snapshot["config"])
-        p_path = Path(cfg.params_path) if cfg.params_path else Path(snapshot.get("params_path", self._default_params_path))
-        self.params = SimulationParams.from_json(p_path)
-        self.config = cfg
+        self.config = QualifyingConfig.model_validate(snapshot["config"])
         self.seed = int(snapshot["seed"])
+        self.params = SimulationParams.from_json(snapshot["params_path"])
         self.rng = np.random.default_rng(self.seed)
         self.rng.bit_generator.state = deepcopy(snapshot["rng_state"])
-
         st = deepcopy(snapshot["state"])
-        for c, d in st["drivers"].items():
+        for d in st["drivers"].values():
             d["inventory"] = [TireSet.model_validate(ts) for ts in d["inventory"]]
         self._state = st
         return self.get_state()

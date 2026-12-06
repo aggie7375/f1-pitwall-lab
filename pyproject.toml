@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "f1sim2026"
-version = "1.0.0"
+version = "1.1.0"
 description = "F1 Pitwall Lab — A data-driven race strategy engine for the 2026 Formula 1 grid"
 readme = "README.md"
 license = { file = "LICENSE" }

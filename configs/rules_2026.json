@@ -1,37 +1,24 @@
 {
+  "season": 2026,
+  "era": "2026_active_aero_override",
   "grid_size": 22,
   "teams_count": 11,
   "segments": {
-    "Q1": {
-      "duration_min": 18,
-      "cars_entering": 22,
-      "eliminated": 6
-    },
-    "Q2": {
-      "duration_min": 15,
-      "cars_entering": 16,
-      "eliminated": 6
-    },
-    "Q3": {
-      "duration_min": 13,
-      "cars_entering": 10,
-      "eliminated": 0
-    }
+    "Q1": {"duration_min": 18, "cars_entering": 22, "eliminated": 6},
+    "Q2": {"duration_min": 15, "cars_entering": 16, "eliminated": 6},
+    "Q3": {"duration_min": 13, "cars_entering": 10, "eliminated": 0}
+  },
+  "sprint_segments": {
+    "SQ1": {"duration_min": 12, "cars_entering": 22, "eliminated": 6, "mandatory_dry_compound": "MEDIUM"},
+    "SQ2": {"duration_min": 10, "cars_entering": 16, "eliminated": 6, "mandatory_dry_compound": "MEDIUM"},
+    "SQ3": {"duration_min": 8, "cars_entering": 10, "eliminated": 0, "mandatory_dry_compound": "SOFT"}
   },
   "rule_107_pct": 1.07,
-  "points_table": [
-    25,
-    18,
-    15,
-    12,
-    10,
-    8,
-    6,
-    4,
-    2,
-    1
-  ],
+  "points_table": [25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
+  "sprint_points_table": [8, 7, 6, 5, 4, 3, 2, 1],
   "fastest_lap_point": 0,
   "dry_race_min_distinct_compounds": 2,
-  "sprint_qualifying_supported": false
+  "sprint_qualifying_supported": true,
+  "sprint_race_supported": true,
+  "race_red_flags_supported": true
 }

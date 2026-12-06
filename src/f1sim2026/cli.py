@@ -15,13 +15,14 @@ def run_demo(
     seed: int = 2026,
     player_team: str = "McLaren",
     wet_late: bool = False,
+    sprint: bool = False,
     ai_policy: str = "learned",
     json_out: bool = False,
 ) -> dict[str, Any]:
-    """Run a full offline 2026 Grand Prix weekend (Q1/Q2/Q3 Qualifying -> Race + branched pit counterfactual)."""
-    # 1. Playable Grand Prix Qualifying with a sample grid penalty to demonstrate separation
+    """Run a full offline 2026 Grand Prix or Sprint weekend (Qualifying -> Race + branched pit counterfactual)."""
     q_eng = QualifyingEngine()
     q_cfg = QualifyingConfig(
+        session_format="sprint_qualifying" if sprint else "grand_prix_qualifying",
         circuit=circuit,
         player_team=player_team,
         grid_penalties=[GridPenalty(driver_code="VER", penalty_type="places", places=5, reason="PU component penalty (demo)")],
@@ -30,9 +31,8 @@ def run_demo(
     q_eng.reset(q_cfg, seed=seed)
     handoff = q_eng.run_auto()
 
-    # 2. Race Engine fed directly by Qualifying handoff (grid + remaining tire inventories)
     weather_sched = [WeatherSegment(start_step=1, wetness="DRY", rain_intensity=0.0, track_temp_c=33.0, air_temp_c=24.0)]
-    if wet_late:
+    if wet_late and not sprint:
         weather_sched.extend([
             WeatherSegment(start_step=30, wetness="DAMP", rain_intensity=0.45, track_temp_c=25.0, air_temp_c=20.0),
             WeatherSegment(start_step=36, wetness="WET", rain_intensity=0.75, track_temp_c=22.0, air_temp_c=19.0),
@@ -41,6 +41,7 @@ def run_demo(
 
     r_eng = RaceEngine()
     r_cfg = RaceConfig(
+        session_format="sprint_race" if sprint else "grand_prix",
         circuit=circuit,
         player_team=player_team,
         ai_policy=ai_policy,  # type: ignore[arg-type]
@@ -50,8 +51,7 @@ def run_demo(
     )
     r_eng.reset(r_cfg, seed=seed)
 
-    # Step through lap 14, save state for paired same-seed counterfactual branching
-    branch_lap = 15
+    branch_lap = 8 if sprint else 15
     saved_snapshot = None
     while not r_eng.get_state()["finished"]:
         cur_lap = r_eng.get_state()["lap"]
@@ -133,6 +133,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=2026, help="Deterministic RNG seed")
     parser.add_argument("--player-team", default="McLaren", help="Player-controlled team name")
     parser.add_argument("--wet-late", action="store_true", help="Simulate changing dry->wet->dry race weather")
+    parser.add_argument("--sprint", action="store_true", help="Run a 2026 Sprint Weekend (SQ1/SQ2/SQ3 + 100 km Sprint Race)")
     parser.add_argument("--ai-policy", choices=["learned", "rules_baseline"], default="learned")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     args = parser.parse_args()
@@ -141,6 +142,7 @@ def main() -> None:
         seed=args.seed,
         player_team=args.player_team,
         wet_late=args.wet_late,
+        sprint=args.sprint,
         ai_policy=args.ai_policy,
         json_out=args.json,
     )
