@@ -1,6 +1,6 @@
 # F1 Pitwall Lab
 
-[![Offline Engine CI](https://github.com/aggie7375/f1-pitwall-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/aggie7375/f1-pitwall-lab/actions/workflows/ci.yml)
+[![Offline Engine CI](https://github.com/aggie7375/f1-pitwall-lab/workflows/Offline%20Engine%20CI/badge.svg)](https://github.com/aggie7375/f1-pitwall-lab/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **A data-driven race strategy engine for the 2026 Formula 1 grid.**
